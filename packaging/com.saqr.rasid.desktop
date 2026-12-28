@@ -1,0 +1,9 @@
+[Desktop Entry]
+Categories=Utility;
+Exec=rasid-rune
+StartupWMClass=com.saqr.rasid
+Icon=com.saqr.rasid
+Name=Rasid
+Name[ar]=راصد
+Terminal=false
+Type=Application

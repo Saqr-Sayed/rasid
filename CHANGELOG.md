@@ -1,13 +1,13 @@
 # Changelog
 
-All notable changes to Wisp, per release (tags `v1`, `v2`, …).
+All notable changes to Rasid, per release (tags `v1`, `v2`, …).
 
 ## Unreleased
 
-- Adopt the native **Rune** desktop frontend with the "Wisp Nocturne" identity
+- Adopt the native **Rune** desktop frontend with the "Rasid Nocturne" identity
   (Arabic RTL / English, light / dark / system themes, notifications,
   launch at login).
-- Remove the Tauri/Vue frontend and the GTK prototype; Wisp is Linux-only again.
+- Remove the Tauri/Vue frontend and the GTK prototype; Rasid is Linux-only again.
 - Add declarative overview, calmer settings layouts, and background refresh
   optimisations.
 

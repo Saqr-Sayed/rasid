@@ -1,0 +1,14 @@
+[Unit]
+Description=Rasid Activity Tracker
+After=graphical-session.target
+BindsTo=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=com.saqr.rasid
+ExecStart=%h/.local/bin/rasid-daemon
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

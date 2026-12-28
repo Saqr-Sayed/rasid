@@ -1,6 +1,6 @@
 # Security
 
-Wisp stores your activity locally and never sends data anywhere; most
+Rasid stores your activity locally and never sends data anywhere; most
 "security issues" here are actually privacy expectations, and we take both
 seriously.
 
@@ -13,10 +13,10 @@ way, we respond promptly and will credit you in the release notes.
 
 ## Being careful with your data
 
-- The SQLite database is stored unencrypted on disk (`~/.local/share/wisp/activity.db`).
+- The SQLite database is stored unencrypted on disk (`~/.local/share/rasid/activity.db`).
   On a shared or untrusted machine, encrypt your disk or move the DB location
   to an encrypted volume.
-- The D-Bus and local SQLite channels are local only; nothing in Wisp makes
+- The D-Bus and local SQLite channels are local only; nothing in Rasid makes
   outbound network calls.
 
 ## Scope

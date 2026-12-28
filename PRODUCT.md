@@ -10,7 +10,7 @@ Arabic-first personal screen-time tool. The user tracks how they spend time on t
 
 ## Product Purpose
 
-Wisp watches the desktop quietly and reports honestly: where time went, by day/week/month, per app or category, with configurable limits and gentle notifications when a limit is passed. Success looks like an app you glance at 3-4 times a day, that answers "where did my time go?" in under five seconds, and that warns without nagging.
+Rasid watches the desktop quietly and reports honestly: where time went, by day/week/month, per app or category, with configurable limits and gentle notifications when a limit is passed. Success looks like an app you glance at 3-4 times a day, that answers "where did my time go?" in under five seconds, and that warns without nagging.
 
 ## Brand Personality
 
@@ -27,7 +27,7 @@ Warm, playful, friendly (دافئ، مرحّب، ودود). Rose family colors, 
 - Desktop-native chrome: the content header is a working toolbar, not a hero. Identity lives in the titlebar; the bar earns its height with navigation and actions.
 - Glanceable honesty: numbers and labels readable in seconds; hierarchy through scale and color, not density.
 - Persistent access: settings and navigation reachable from every view, with a keyboard path (Ctrl+, for settings).
-- Gentle by default: warning, not nagging; the brand is a friendly wisp, not a monitor.
+- Gentle by default: warning, not nagging; the brand is a friendly rasid, not a monitor.
 
 ## Accessibility & Inclusion
 

@@ -1,8 +1,8 @@
 ---
-name: Wisp
-description: Warm, playful desktop screen-time tracker with a rose-ring wisp mark
+name: Rasid
+description: Warm, playful desktop screen-time tracker with a rose-ring rasid mark
 colors:
-  wisp-rose: "#e94560"
+  rasid-rose: "#e94560"
   blush-milk: "#fdf0ec"
   peach-sand: "#f9e0d5"
   blossom-border: "#f5d5c9"
@@ -56,7 +56,7 @@ spacing:
   lg: "16px"
 components:
   button-primary:
-    backgroundColor: "{colors.wisp-rose}"
+    backgroundColor: "{colors.rasid-rose}"
     textColor: "{colors.accent-ink}"
     rounded: "{rounded.sm}"
     padding: "0.45rem 1.1rem"
@@ -92,19 +92,19 @@ components:
     rounded: "{rounded.sm}"
     size: "34px"
   day-pill-today:
-    backgroundColor: "{colors.wisp-rose}"
+    backgroundColor: "{colors.rasid-rose}"
     textColor: "{colors.accent-ink}"
     rounded: "{rounded.full}"
     size: "26px"
 ---
 
-# Design System: Wisp
+# Design System: Rasid
 
 ## 1. Overview
 
-**Creative North Star: "The Wisp's Corner"**
+**Creative North Star: "The Rasid's Corner"**
 
-Wisp lives in the corner of the desktop like a small, friendly companion: it keeps watch over time, and when it speaks, it speaks softly. The whole system is built on that posture: warm rose-blush surfaces, pill-shaped controls that beg to be clicked, and an interface dense enough to answer "where did my time go?" in five seconds, yet soft enough that a limit warning never feels like a scolding.
+Rasid lives in the corner of the desktop like a small, friendly companion: it keeps watch over time, and when it speaks, it speaks softly. The whole system is built on that posture: warm rose-blush surfaces, pill-shaped controls that beg to be clicked, and an interface dense enough to answer "where did my time go?" in five seconds, yet soft enough that a limit warning never feels like a scolding.
 
 The aesthetic philosophy is *squeezable utility*. Every control is rounded, plump, and inviting; every surface is warm and tinted toward the rose hue; nothing in the app is allowed to feel corporate, clinical, or surveilling. Depth is conveyed through gentle rose-tinted lift rather than hard gray shadows, and the accent rose is spent sparingly so it always marks something live: today, the selected day, the primary action, the brand mark.
 
@@ -123,8 +123,8 @@ This system explicitly rejects: generic SaaS dashboards (centered hero branding,
 A warm rose-blush palette: the surfaces are milk-warm with rose undertones, the accent is a vivid berry rose, and every shadow carries a rosy blush instead of gray.
 
 ### Primary
-- **Wisp Rose** (#e94560): The accent. Used for the brand mark and wordmark, "today" in the week strip, the selected state of the segmented period switch, primary buttons, limit warnings in charts, and the active settings gear. Spent sparingly: one dominant rose element per screen.
-- **Dark Wisp Rose** (#ff5c8a): The dark-mode accent, lifted in lightness to hold 3:1+ contrast against dark surfaces.
+- **Rasid Rose** (#e94560): The accent. Used for the brand mark and wordmark, "today" in the week strip, the selected state of the segmented period switch, primary buttons, limit warnings in charts, and the active settings gear. Spent sparingly: one dominant rose element per screen.
+- **Dark Rasid Rose** (#ff5c8a): The dark-mode accent, lifted in lightness to hold 3:1+ contrast against dark surfaces.
 
 ### Neutral
 - **Blush Milk** (#fdf0ec): The app background. A warm off-white tinted toward the rose hue — never plain beige, never pure white.
@@ -137,10 +137,10 @@ A warm rose-blush palette: the surfaces are milk-warm with rose undertones, the 
 - **Dark mode**: dark-bg #17130e, dark-surface #241e17, dark-surface-soft #201a12, dark-border #33291f, dark-ink #f5f0e8, dark-ink-muted #b5a992 — the same rose-warm story in low light.
 
 ### Category Colors
-Seven data colors for app/category breakdowns: Media = Wisp Rose, Reading = green (#16a34a), Games = violet (#9333ea), Entertainment = amber (#f59e0b), Productivity = blue (#2563eb), Browsing = slate (#64748b), Other = taupe (#8a7f6e). Dark mode uses the lifted variants (#34d399, #c084fc, #fbbf24, #60a5fa, #94a3b8, #a8a29e).
+Seven data colors for app/category breakdowns: Media = Rasid Rose, Reading = green (#16a34a), Games = violet (#9333ea), Entertainment = amber (#f59e0b), Productivity = blue (#2563eb), Browsing = slate (#64748b), Other = taupe (#8a7f6e). Dark mode uses the lifted variants (#34d399, #c084fc, #fbbf24, #60a5fa, #94a3b8, #a8a29e).
 
 ### Named Rules
-**The Rose Rarity Rule.** Wisp Rose covers at most ~10–15% of any given screen. Its rarity is the point: it marks *now* and *action*, so the eye always knows where the live thing is.
+**The Rose Rarity Rule.** Rasid Rose covers at most ~10–15% of any given screen. Its rarity is the point: it marks *now* and *action*, so the eye always knows where the live thing is.
 
 **The Blush-Not-Beige Rule.** Every neutral is tinted toward the rose hue. A surface that looks neutral-gray in context is wrong. If it looks like a SaaS palette, the warmth has leaked out.
 
@@ -178,23 +178,23 @@ Gentle lift. The system is warm and flat by default; cards sit on the Blush Milk
 Every component is soft and squeezable: plump radii, pill silhouettes, and a 1px hover lift. Nothing is allowed to feel sharp or corporate.
 
 ### Header Toolbar
-The desktop-native chrome: brand mark + wordmark (inline-start), segmented period switch (يوم/أسبوع/شهر), week strip (‹ day letters ›) with tooltips, and a persistent settings gear (inline-end, active state = Wisp Rose fill). Settings also opens with Ctrl+,. The bar is 44px and earns its height with navigation, never hero branding.
+The desktop-native chrome: brand mark + wordmark (inline-start), segmented period switch (يوم/أسبوع/شهر), week strip (‹ day letters ›) with tooltips, and a persistent settings gear (inline-end, active state = Rasid Rose fill). Settings also opens with Ctrl+,. The bar is 44px and earns its height with navigation, never hero branding.
 
 ### Buttons
 - **Shape:** Gently curved (10px radius), plump padding (0.45rem 1.1rem).
-- **Primary:** Wisp Rose fill, white text (accent-ink). Hover: rises 1px (translateY(-1px)) with the Lift shadow, 120–150ms.
+- **Primary:** Rasid Rose fill, white text (accent-ink). Hover: rises 1px (translateY(-1px)) with the Lift shadow, 120–150ms.
 - **Ghost:** Transparent, 1px Blossom Border, Ink text; hover fills Peach Sand.
-- **Focus:** 2px Wisp Rose outline, 2px offset, on :focus-visible only.
+- **Focus:** 2px Rasid Rose outline, 2px offset, on :focus-visible only.
 
 ### Chips / Pills
 - **Style:** Full-pill (999px), Peach Sand fill, Ink Muted text, 700 weight.
-- **State:** Selected (`.on`) flips to Ink fill with Blush Milk text (dashboard tabs) or Wisp Rose fill with white text (period switch). Hover darkens the text to Ink.
+- **State:** Selected (`.on`) flips to Ink fill with Blush Milk text (dashboard tabs) or Rasid Rose fill with white text (period switch). Hover darkens the text to Ink.
 
 ### Segmented Period Switch
-A Peach Sand track (999px) holding transparent pills; the selected pill fills Wisp Rose. Reads as one physical control, not three buttons.
+A Peach Sand track (999px) holding transparent pills; the selected pill fills Rasid Rose. Reads as one physical control, not three buttons.
 
 ### Week Strip (day pills)
-26px circles, full-pill. Default: Ink Muted letter on transparent. Today: Wisp Rose fill, white letter, weight 900. Selected: 2px Wisp Rose inset ring. Hover: Peach Sand fill. Tooltips carry the full date and day total.
+26px circles, full-pill. Default: Ink Muted letter on transparent. Today: Rasid Rose fill, white letter, weight 900. Selected: 2px Rasid Rose inset ring. Hover: Peach Sand fill. Tooltips carry the full date and day total.
 
 ### Cards / Containers
 - **Corner Style:** Rounded (14px).
@@ -205,7 +205,7 @@ A Peach Sand track (999px) holding transparent pills; the selected pill fills Wi
 
 ### Inputs / Fields
 - **Style:** Inherits ghost treatment: 1px Blossom Border, 10px radius, Ink text.
-- **Focus:** 2px Wisp Rose outline, 2px offset.
+- **Focus:** 2px Rasid Rose outline, 2px offset.
 - **Error:** Danger text + Danger Soft fill where an error banner is needed.
 
 ### Icon Buttons
@@ -221,7 +221,7 @@ Peach Sand bars with a 1.2s pulse at 50% opacity. Never spinners in the analysis
 
 ### Do:
 - **Do** keep the header a working toolbar: brand, period switch, week strip, gear in one 44px row.
-- **Do** spend Wisp Rose sparingly — today, selection, primary action, the mark. One dominant rose per screen.
+- **Do** spend Rasid Rose sparingly — today, selection, primary action, the mark. One dominant rose per screen.
 - **Do** tint every neutral and every shadow toward the rose hue (Blush Milk, Peach Sand, Blossom Border, rgba(233,69,96,…)).
 - **Do** use full-pill radii for pills, day pills, and the period switch; 10–14px for cards and buttons.
 - **Do** set durations in tabular-nums so they don't jitter on the 5-second refresh.

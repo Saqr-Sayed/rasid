@@ -1,0 +1,7 @@
+{
+  "uuid": "rasid@saqr",
+  "name": "Rasid Window Source",
+  "description": "Exposes the active window (app id + title) over D-Bus for the Rasid activity tracker",
+  "shell-version": ["50", "51"],
+  "version": 1
+}

@@ -1,119 +1,92 @@
-# Wisp
+# راصد · Rasid
 
-![License](https://img.shields.io/github/license/Saqr-Sayed/wisp)
+[العربية](README.ar.md) · English
 
-A private, self-hosted **activity & time tracker** for Linux (GNOME). Wisp
-records what you actually do on the computer — the apps and windows you use,
-the music and video you play, files you touch, and system events (boot, login,
-sleep, wake, shutdown) — into a local SQLite database. No accounts, no cloud,
-no telemetry. The data is yours and stays on your machine.
+[![License](https://img.shields.io/github/license/Saqr-Sayed/rasid)](LICENSE)
 
-**Interface**: native [Rune](https://github.com/anomalyco/rune) desktop app with
-the "Wisp Nocturne" identity, Arabic (RTL) + English, light/dark/system themes,
-desktop notifications and launch at login.
-**Storage**: single SQLite file — `~/.local/share/wisp/activity.db`.
+**Rasid** (راصد, “the observer”) is a quiet time tracker for Linux desktops. It keeps a private record of where your day actually went — apps and open windows, media you play, files you touch, and when your machine boots, sleeps, and wakes — and turns that record into a clear timeline and overview.
 
-## Features
+Everything stays in a single SQLite file on your computer. No account, no cloud, no telemetry.
 
-- **App & window tracking** — every foreground window is recorded with
-  timestamps; apps get a friendly name automatically (and you can override
-  any of them).
-- **Media tracking** — music/video players (mpv, VLC, Spotify, …) are
-  recorded with the actual track/film title via MPRIS.
-- **File events** — file create / delete / rename in your user folders
-  (Desktop, Documents, Downloads, Pictures, Videos, Music), debounced and
-  summarized (e.g. `5 files in Downloads`).
-- **Session events** — boot, login, logout, sleep, wake, power off.
-- **Analytics** — timeline view, daily/weekly overview with averages, per-app
-  and per-category reports, series/episode trees for movies & TV, search.
-- **Productivity control** — per-app/website limits with alerts, category
-  assignment, archive & ignore lists.
-- **Desktop integration** — over-limit notifications throttled per 10 minutes,
-  launch at login toggle; `wisp-daemon` keeps tracking in the background when
-  the window is closed.
-- **Data control** — every table editable from the settings page; raw DB in
-  one file, easy to back up (`cp activity.db backup.db`).
+## What it tracks
 
-## Architecture
+- **Apps and windows** — every foreground window, with start and end times and friendly app names you can override.
+- **Media** — the actual track, film, or episode playing in MPRIS-aware players such as Spotify, VLC, and mpv.
+- **Files** — creates, deletes, and renames in Desktop, Documents, Downloads, Pictures, Videos, and Music, grouped into short summaries.
+- **Sessions** — boot, login, logout, lock, sleep, wake, and power-off events.
 
-| Component | Role |
+## What you get
+
+- A daily, weekly, and monthly overview with averages and a week-by-week rhythm chart.
+- An activity timeline that you can filter by period and search.
+- Reports by category, app, site, and series/episode, plus a series tree for shows and films.
+- Daily limits per app, site, or category, with notifications that wait at least ten minutes before nudging you again.
+- Categories, custom names, archive and ignore lists — all editable from Settings.
+- Arabic and English interfaces, light/dark/system themes, and a launch-at-login toggle.
+
+Closing the window closes only the interface; the background daemon keeps collecting activity.
+
+## How it fits together
+
+| Part | What it does |
 |---|---|
-| `wisp-core` | shared library: SQLite schema, classifier/enrichment, tracker loop, file watcher, system-event store. |
-| `wisp-daemon` | D-Bus service (`com.saqr.wisp.Daemon`, legacy alias `com.saqr.wisp`) that polls the active window (via the GNOME Shell extension), reads MPRIS media, watches files and logind sessions. |
-| `wisp-rune` | native Rune desktop frontend. Talks to the daemon over D-Bus and falls back to the local SQLite database when the daemon is unavailable. |
-| GNOME Shell extension `wisp@saqr` | provides active-window info to the daemon. |
+| `rasid-core` | Shared tracking logic, classifiers, and the SQLite database. |
+| `rasid-daemon` | Background service on D-Bus: watches the active window, MPRIS media, files, and logind sessions. |
+| `rasid-rune` | Native [Rune](https://github.com/anomalyco/rune) desktop app. Uses the daemon over D-Bus and falls back to reading the database directly. |
+| `packaging/` | Desktop entry, icons, systemd user unit, and the GNOME Shell extension `rasid@saqr`. |
 
-## Installation — Linux
+## Build and install (Linux / GNOME)
 
-### Build from source
+You need Rust 1.99.1 (pinned in `rust-toolchain.toml`), `libxkbcommon0`, `libwayland-client0`, and a Vulkan driver or Rune's CPU fallback.
 
-Requirements: Rust 1.99.1 via rustup (pinned in `rust-toolchain.toml`), plus
-the runtime libraries `libxkbcommon0` and `libwayland-client0` (and a Vulkan
-driver or Rune's CPU fallback).
-
-```bash
-cargo build --release -p wisp-rune -p wisp-daemon
-cargo test -p wisp-rune -p wisp-core
+```sh
+cargo build --release -p rasid-rune -p rasid-daemon
 ```
 
-Install the binaries, desktop entry, icons, daemon service and extension:
+Then install the pieces into your home directory:
 
-```bash
+```sh
 mkdir -p ~/.local/bin ~/.config/systemd/user ~/.local/share/applications \
   ~/.local/share/icons/hicolor ~/.local/share/gnome-shell/extensions
 
-cp target/release/wisp-rune target/release/wisp-daemon ~/.local/bin/
-cp packaging/wisp.service ~/.config/systemd/user/
-cp packaging/com.saqr.wisp.desktop ~/.local/share/applications/
+cp target/release/rasid-rune target/release/rasid-daemon ~/.local/bin/
+cp packaging/rasid.service ~/.config/systemd/user/
+cp packaging/com.saqr.rasid.desktop ~/.local/share/applications/
 cp -r packaging/icons/hicolor/* ~/.local/share/icons/hicolor/
-cp -r packaging/wisp@saqr ~/.local/share/gnome-shell/extensions/
+cp -r packaging/rasid@saqr ~/.local/share/gnome-shell/extensions/
 
 systemctl --user daemon-reload
-systemctl --user enable --now wisp.service
-gnome-extensions enable wisp@saqr   # then restart GNOME Shell (Alt+F2 → r on X11, or re-login)
+systemctl --user enable --now rasid.service
+gnome-extensions enable rasid@saqr
 ```
 
-### Run
+Log out and back in once if GNOME does not pick up the new extension immediately. After that, launch **راصد** from your app grid, or run `rasid-rune`.
 
-Launch **Wisp** from your app grid or run `wisp-rune`. Closing the window
-closes the interface while `wisp-daemon` keeps tracking in the background;
-Settings → General has a **Launch at login** toggle.
+Check that the service is running:
 
-### Verifying the install
-
-```bash
-systemctl --user status wisp.service
-journalctl --user -u wisp.service -f
-sqlite3 ~/.local/share/wisp/activity.db \
-  "SELECT detail, datetime(start_time,'unixepoch') FROM activity_logs WHERE event_type='system' ORDER BY id DESC LIMIT 10;"
+```sh
+systemctl --user status rasid.service
+sqlite3 ~/.local/share/rasid/activity.db \
+  "SELECT detail, datetime(start_time, 'unixepoch')
+   FROM activity_logs WHERE event_type = 'system'
+   ORDER BY id DESC LIMIT 10;"
 ```
 
-## How tracking works
+## Where your data lives
 
-- **Polling loop** — every second, the current foreground window is read from
-  the GNOME Shell extension and stored with start/end times. Idle gaps become
-  `sleep` rows.
-- **Media** — the media title is looked up from the player over MPRIS and
-  attached to the app rows; content type (`watching` vs `listening`) comes
-  from the mime type.
-- **Files** — watched folders are monitored with a 3-second debounce, so a
-  burst of save events collapses into one row.
-- **Sessions** — logind provides lock/unlock/shutdown; boot/login are detected
-  from system uptime.
+- Database: `~/.local/share/rasid/activity.db`
+- Service logs: `journalctl --user -u rasid.service`
+
+To back up everything, copy the database file. To start fresh, stop the service and remove it.
 
 ## Privacy
 
-- Everything runs locally; the app never phones home. No analytics SDK, no
-  network calls (the D-Bus and UI channels are local).
-- The database is plain SQLite — you can inspect or delete it at any time.
+Rasid makes no outbound network requests and includes no analytics SDK. The D-Bus connection and SQLite database are local to your machine.
+
+## Contributing
+
+Bugs and small fixes are welcome. For larger changes, please open an issue first so we can agree on the direction. See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and test commands.
 
 ## License
 
-[MIT](LICENSE) — © 2026 Sayed Saqr. Free to use, modify and redistribute.
-
-## Documentation & support
-
-- `wisp-rune/README.md` — Rune frontend build, snapshots and design notes.
-- `docs/RELEASE.md` — build, release assets and user-level install details.
-- `DESIGN.md`, `PRODUCT.md` — design and product notes.
-- File an issue on GitHub for bugs or feature requests.
+[MIT](LICENSE) © 2026 Sayed Saqr.

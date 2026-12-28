@@ -2,13 +2,13 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Add multi-DE window tracking to wisp-daemon behind one `AnyBackend` enum with first-probe-wins selection and hot-swap retry.
+**Goal:** Add multi-DE window tracking to rasid-daemon behind one `AnyBackend` enum with first-probe-wins selection and hot-swap retry.
 
-**Architecture:** All backend logic lives in one new module `wisp-daemon/src/backends.rs` (detection, every backend, `pick_backend`, `HotBackend`, `wait_for_backend`); `main.rs` becomes thin wiring, `dbus_api.rs` gains one `PushActive` method plus a shared cache, and a KWin script feeds KDE pushes. Each task leaves the tree compiling and tested.
+**Architecture:** All backend logic lives in one new module `rasid-daemon/src/backends.rs` (detection, every backend, `pick_backend`, `HotBackend`, `wait_for_backend`); `main.rs` becomes thin wiring, `dbus_api.rs` gains one `PushActive` method plus a shared cache, and a KWin script feeds KDE pushes. Each task leaves the tree compiling and tested.
 
 **Tech Stack:** Rust (edition 2021), zbus 4 (blocking probe + async D-Bus server), serde_json, x11rb 0.13, KWin JavaScript scripting API (`callDBus`).
 
-**Scope note (tracking only):** This plan covers spec sections 1/3 (backend chain) and 2/3 (detection + fallback). Autostart (`--install`/`--uninstall`, `wisp.desktop`), the loosened `wisp.service` unit, and tray changes are separate plans, not this one.
+**Scope note (tracking only):** This plan covers spec sections 1/3 (backend chain) and 2/3 (detection + fallback). Autostart (`--install`/`--uninstall`, `rasid.desktop`), the loosened `rasid.service` unit, and tray changes are separate plans, not this one.
 
 ## Global Constraints
 
@@ -17,22 +17,22 @@
 - `active_window()` never blocks: socket connects use ≤300ms timeouts; any error returns `("","")` for that poll.
 - Accurate-first: native per-DE APIs first; generic X11 only where native is unavailable; `Idle` (`("","")`) only as last resort.
 - Each probe is soft: `None` on any failure, never panic; the winner is logged with `println!`.
-- `run_tracker_loop` (`wisp-core/src/tracker.rs:55`) is unchanged.
+- `run_tracker_loop` (`rasid-core/src/tracker.rs:55`) is unchanged.
 - Dependencies: reuse `zbus` and `serde_json`; add `x11rb` only; no `wayland-client` in this plan (COSMIC falls through to X11/Idle).
 - XFCE / Cinnamon / MATE are X11 sessions covered by the X11 backend with no per-DE code.
-- KWin script D-Bus push targets service `com.saqr.wisp.WindowSource`, path `/com/saqr/wisp/WindowSource`, interface `com.saqr.wisp.WindowSource`, method `PushActive(app: String, title: String)`.
+- KWin script D-Bus push targets service `com.saqr.rasid.WindowSource`, path `/com/saqr/rasid/WindowSource`, interface `com.saqr.rasid.WindowSource`, method `PushActive(app: String, title: String)`.
 
 ---
 
 ## File Structure Map
 
-- **Create `wisp-daemon/src/backends.rs`** — owns everything: `ActiveCache` type alias + `new_active_cache()`, `detect_desktop()`, `chain_order()`, `GnomeBackend`, `HyprlandBackend` (+ `parse_hypr_json`), `SwayBackend` (+ `find_focused`), `KdeBackend`, `X11Backend`, `CosmicBackend`, `AnyBackend` enum + its `WindowSource` impl, `pick_backend()`, `HotBackend` + its `WindowSource` impl, `wait_for_backend()`, and all unit tests.
-- **Delete `wisp-daemon/src/gnome.rs`** — code moves as-is into `backends.rs` (Task 2 moves it, Task 7 removes the file).
-- **Modify `wisp-daemon/src/main.rs`** — Task 1 adds `mod backends;`; Task 5 updates the `serve()` destructure to the new 3-tuple; Task 7 deletes old `pick_backend`/`wait_for_backend`, switches to `backends::wait_for_backend`, keeps the `run_tracker_loop` call identical.
-- **Modify `wisp-daemon/src/dbus_api.rs`** — add `WindowSourcePush` interface with `push_active`, extend `serve()` to claim the second bus name, serve the second path, and return the cache (Task 5).
-- **Modify `wisp-daemon/Cargo.toml`** — add `x11rb = "0.13"` (Task 6).
-- **Create `packaging/kwin-wisp/contents/code/main.js`** — KWin script pushing active-window changes via `callDBus` (Task 5).
-- **Create `packaging/kwin-wisp/metadata.json`** — KWin script plugin metadata (Task 5).
+- **Create `rasid-daemon/src/backends.rs`** — owns everything: `ActiveCache` type alias + `new_active_cache()`, `detect_desktop()`, `chain_order()`, `GnomeBackend`, `HyprlandBackend` (+ `parse_hypr_json`), `SwayBackend` (+ `find_focused`), `KdeBackend`, `X11Backend`, `CosmicBackend`, `AnyBackend` enum + its `WindowSource` impl, `pick_backend()`, `HotBackend` + its `WindowSource` impl, `wait_for_backend()`, and all unit tests.
+- **Delete `rasid-daemon/src/gnome.rs`** — code moves as-is into `backends.rs` (Task 2 moves it, Task 7 removes the file).
+- **Modify `rasid-daemon/src/main.rs`** — Task 1 adds `mod backends;`; Task 5 updates the `serve()` destructure to the new 3-tuple; Task 7 deletes old `pick_backend`/`wait_for_backend`, switches to `backends::wait_for_backend`, keeps the `run_tracker_loop` call identical.
+- **Modify `rasid-daemon/src/dbus_api.rs`** — add `WindowSourcePush` interface with `push_active`, extend `serve()` to claim the second bus name, serve the second path, and return the cache (Task 5).
+- **Modify `rasid-daemon/Cargo.toml`** — add `x11rb = "0.13"` (Task 6).
+- **Create `packaging/kwin-rasid/contents/code/main.js`** — KWin script pushing active-window changes via `callDBus` (Task 5).
+- **Create `packaging/kwin-rasid/metadata.json`** — KWin script plugin metadata (Task 5).
 
 Canonical signatures (every task uses exactly these; do not rename):
 
@@ -54,9 +54,9 @@ pub async fn serve(db: std::sync::Arc<Db>) -> zbus::Result<(zbus::Connection, Ac
 ### Task 1: DE detection (`detect_desktop`)
 
 **Files:**
-- Create: `wisp-daemon/src/backends.rs`
-- Modify: `wisp-daemon/src/main.rs:1` (add `mod backends;`)
-- Test: `wisp-daemon/src/backends.rs` (`#[cfg(test)] mod tests`)
+- Create: `rasid-daemon/src/backends.rs`
+- Modify: `rasid-daemon/src/main.rs:1` (add `mod backends;`)
+- Test: `rasid-daemon/src/backends.rs` (`#[cfg(test)] mod tests`)
 
 **Interfaces:**
 - Consumes: nothing (first task; only std env + `dirs` already in Cargo.toml is not needed yet).
@@ -64,7 +64,7 @@ pub async fn serve(db: std::sync::Arc<Db>) -> zbus::Result<(zbus::Connection, Ac
 
 - [ ] **Step 1: Write the failing test**
 
-Append to the new file `wisp-daemon/src/backends.rs` (file does not exist yet, so this step creates it with types + test module only, no `detect_desktop` body):
+Append to the new file `rasid-daemon/src/backends.rs` (file does not exist yet, so this step creates it with types + test module only, no `detect_desktop` body):
 
 ```rust
 use std::sync::{Arc, Mutex};
@@ -197,12 +197,12 @@ Note: `hints_with` is `pub(super)` so later tasks' tests in the same file reuse 
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cargo test -p wisp-daemon detect_splits_colons_and_semicolons`
+Run: `cargo test -p rasid-daemon detect_splits_colons_and_semicolons`
 Expected: FAIL with compilation error `cannot find function 'detect_desktop' in module 'backends'` (the test helper calls a function that does not exist yet).
 
 - [ ] **Step 3: Write minimal implementation**
 
-Add to `wisp-daemon/src/backends.rs`, directly after `new_active_cache`:
+Add to `rasid-daemon/src/backends.rs`, directly after `new_active_cache`:
 
 ```rust
 /// Normalized desktop hints, strongest first. Splits XDG_CURRENT_DESKTOP on
@@ -254,7 +254,7 @@ pub fn detect_desktop() -> Vec<String> {
 }
 ```
 
-Register the module in `wisp-daemon/src/main.rs:1`. Old line:
+Register the module in `rasid-daemon/src/main.rs:1`. Old line:
 
 ```rust
 mod dbus_api; mod gnome; mod logind; mod mpris; mod systemd;
@@ -268,13 +268,13 @@ mod backends; mod dbus_api; mod gnome; mod logind; mod mpris; mod systemd;
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `cargo test -p wisp-daemon backends::tests`
+Run: `cargo test -p rasid-daemon backends::tests`
 Expected: PASS — `test result: ok. 4 passed; 0 failed`.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add wisp-daemon/src/backends.rs wisp-daemon/src/main.rs
+git add rasid-daemon/src/backends.rs rasid-daemon/src/main.rs
 git commit -m "feat(daemon): add detect_desktop hints for multi-DE backends"
 ```
 
@@ -283,16 +283,16 @@ git commit -m "feat(daemon): add detect_desktop hints for multi-DE backends"
 ### Task 2: Move GNOME backend + `AnyBackend` with Idle
 
 **Files:**
-- Modify: `wisp-daemon/src/backends.rs` (append backends; `gnome.rs` stays until Task 7)
-- Test: `wisp-daemon/src/backends.rs` (`mod tests`: append idle dispatch test)
+- Modify: `rasid-daemon/src/backends.rs` (append backends; `gnome.rs` stays until Task 7)
+- Test: `rasid-daemon/src/backends.rs` (`mod tests`: append idle dispatch test)
 
 **Interfaces:**
-- Consumes: `wisp_core::tracker::WindowSource`, `pub type ActiveCache` from Task 1.
+- Consumes: `rasid_core::tracker::WindowSource`, `pub type ActiveCache` from Task 1.
 - Produces: `pub struct GnomeBackend` + `GnomeBackend::new() -> Option<Self>`, `pub enum AnyBackend { Gnome(GnomeBackend), Idle }` + its `WindowSource` impl for Tasks 6–7. Later tasks only add variants and match arms; these names and shapes are final.
 
 - [ ] **Step 1: Write the failing test**
 
-Append to the existing `mod tests` in `wisp-daemon/src/backends.rs`:
+Append to the existing `mod tests` in `rasid-daemon/src/backends.rs`:
 
 ```rust
     #[test]
@@ -302,26 +302,26 @@ Append to the existing `mod tests` in `wisp-daemon/src/backends.rs`:
     }
 ```
 
-No live-D-Bus test for `GnomeBackend::new`: the probe needs a session bus owning `com.saqr.wisp.WindowSource`, which CI lacks; GNOME coverage is the manual matrix in Task 8. The compile itself proves the move.
+No live-D-Bus test for `GnomeBackend::new`: the probe needs a session bus owning `com.saqr.rasid.WindowSource`, which CI lacks; GNOME coverage is the manual matrix in Task 8. The compile itself proves the move.
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cargo test -p wisp-daemon idle_returns_empty_pair`
+Run: `cargo test -p rasid-daemon idle_returns_empty_pair`
 Expected: FAIL with compilation error `cannot find type 'AnyBackend' in module 'backends'`.
 
 - [ ] **Step 3: Write minimal implementation**
 
-Append to `wisp-daemon/src/backends.rs` (after `detect_desktop`). This is a verbatim move of `wisp-daemon/src/gnome.rs:1-48`:
+Append to `rasid-daemon/src/backends.rs` (after `detect_desktop`). This is a verbatim move of `rasid-daemon/src/gnome.rs:1-48`:
 
 ```rust
-use wisp_core::tracker::WindowSource;
+use rasid_core::tracker::WindowSource;
 use zbus::blocking::Connection;
 
-const DEST: &str = "com.saqr.wisp.WindowSource";
-const PATH: &str = "/com/saqr/wisp/WindowSource";
-const IFACE: &str = "com.saqr.wisp.WindowSource";
+const DEST: &str = "com.saqr.rasid.WindowSource";
+const PATH: &str = "/com/saqr/rasid/WindowSource";
+const IFACE: &str = "com.saqr.rasid.WindowSource";
 
-/// Queries the Wisp GNOME Shell extension for the active window.
+/// Queries the Rasid GNOME Shell extension for the active window.
 /// The extension runs inside gnome-shell (GNOME 50 closed org.gnome.Shell.Introspect
 /// behind an allowlist, so an extension is the only sanctioned way).
 pub struct GnomeBackend {
@@ -382,13 +382,13 @@ impl WindowSource for AnyBackend {
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `cargo test -p wisp-daemon backends::tests`
+Run: `cargo test -p rasid-daemon backends::tests`
 Expected: PASS — `test result: ok. 5 passed; 0 failed`.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add wisp-daemon/src/backends.rs
+git add rasid-daemon/src/backends.rs
 git commit -m "feat(daemon): move GnomeBackend into backends with AnyBackend+Idle"
 ```
 
@@ -397,8 +397,8 @@ git commit -m "feat(daemon): move GnomeBackend into backends with AnyBackend+Idl
 ### Task 3: Hyprland backend (socket + `hyprctl` fallback)
 
 **Files:**
-- Modify: `wisp-daemon/src/backends.rs` (add `Hyprland(HyprlandBackend)` variant + arm + struct)
-- Test: `wisp-daemon/src/backends.rs` (`mod tests`: append Hyprland parse/socket-path tests)
+- Modify: `rasid-daemon/src/backends.rs` (add `Hyprland(HyprlandBackend)` variant + arm + struct)
+- Test: `rasid-daemon/src/backends.rs` (`mod tests`: append Hyprland parse/socket-path tests)
 
 **Interfaces:**
 - Consumes: `detect_desktop` (not needed here), `WindowSource`, `AnyBackend` from Task 2.
@@ -406,7 +406,7 @@ git commit -m "feat(daemon): move GnomeBackend into backends with AnyBackend+Idl
 
 - [ ] **Step 1: Write the failing test**
 
-Append to `mod tests` in `wisp-daemon/src/backends.rs`:
+Append to `mod tests` in `rasid-daemon/src/backends.rs`:
 
 ```rust
     #[test]
@@ -445,12 +445,12 @@ Append to `mod tests` in `wisp-daemon/src/backends.rs`:
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cargo test -p wisp-daemon hypr_parses_class_and_title`
+Run: `cargo test -p rasid-daemon hypr_parses_class_and_title`
 Expected: FAIL with compilation error `cannot find function 'parse_hypr_json'`.
 
 - [ ] **Step 3: Write minimal implementation**
 
-Update the `AnyBackend` enum in `wisp-daemon/src/backends.rs`. Old block:
+Update the `AnyBackend` enum in `rasid-daemon/src/backends.rs`. Old block:
 
 ```rust
 pub enum AnyBackend {
@@ -586,13 +586,13 @@ impl WindowSource for HyprlandBackend {
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `cargo test -p wisp-daemon backends::tests`
+Run: `cargo test -p rasid-daemon backends::tests`
 Expected: PASS — `test result: ok. 7 passed; 0 failed`.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add wisp-daemon/src/backends.rs
+git add rasid-daemon/src/backends.rs
 git commit -m "feat(daemon): add Hyprland socket backend with hyprctl fallback"
 ```
 
@@ -601,8 +601,8 @@ git commit -m "feat(daemon): add Hyprland socket backend with hyprctl fallback"
 ### Task 4: Sway backend (i3-ipc `GET_TREE`)
 
 **Files:**
-- Modify: `wisp-daemon/src/backends.rs` (add `Sway(SwayBackend)` variant + arm + struct)
-- Test: `wisp-daemon/src/backends.rs` (`mod tests`: append `find_focused` tests)
+- Modify: `rasid-daemon/src/backends.rs` (add `Sway(SwayBackend)` variant + arm + struct)
+- Test: `rasid-daemon/src/backends.rs` (`mod tests`: append `find_focused` tests)
 
 **Interfaces:**
 - Consumes: `WindowSource`, `AnyBackend` from Tasks 2–3; `UnixStream`, `Duration` imports from Task 3.
@@ -610,7 +610,7 @@ git commit -m "feat(daemon): add Hyprland socket backend with hyprctl fallback"
 
 - [ ] **Step 1: Write the failing test**
 
-Append to `mod tests` in `wisp-daemon/src/backends.rs`:
+Append to `mod tests` in `rasid-daemon/src/backends.rs`:
 
 ```rust
     #[test]
@@ -652,7 +652,7 @@ Append to `mod tests` in `wisp-daemon/src/backends.rs`:
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cargo test -p wisp-daemon sway_finds_wayland_focused_app_id`
+Run: `cargo test -p rasid-daemon sway_finds_wayland_focused_app_id`
 Expected: FAIL with compilation error `cannot find function 'find_focused'`.
 
 - [ ] **Step 3: Write minimal implementation**
@@ -790,13 +790,13 @@ impl WindowSource for SwayBackend {
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `cargo test -p wisp-daemon backends::tests`
+Run: `cargo test -p rasid-daemon backends::tests`
 Expected: PASS — `test result: ok. 10 passed; 0 failed`.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add wisp-daemon/src/backends.rs
+git add rasid-daemon/src/backends.rs
 git commit -m "feat(daemon): add Sway i3-ipc backend"
 ```
 
@@ -805,20 +805,20 @@ git commit -m "feat(daemon): add Sway i3-ipc backend"
 ### Task 5: KDE push backend + D-Bus `PushActive` + KWin script
 
 **Files:**
-- Modify: `wisp-daemon/src/backends.rs` (add `Kde(KdeBackend)` variant + arm + struct)
-- Modify: `wisp-daemon/src/dbus_api.rs` (add `WindowSourcePush`, extend `serve()`)
-- Modify: `wisp-daemon/src/main.rs:81` (destructure new 3-tuple; full rewiring stays in Task 7)
-- Create: `packaging/kwin-wisp/contents/code/main.js`
-- Create: `packaging/kwin-wisp/metadata.json`
-- Test: `wisp-daemon/src/backends.rs` + `wisp-daemon/src/dbus_api.rs` tests
+- Modify: `rasid-daemon/src/backends.rs` (add `Kde(KdeBackend)` variant + arm + struct)
+- Modify: `rasid-daemon/src/dbus_api.rs` (add `WindowSourcePush`, extend `serve()`)
+- Modify: `rasid-daemon/src/main.rs:81` (destructure new 3-tuple; full rewiring stays in Task 7)
+- Create: `packaging/kwin-rasid/contents/code/main.js`
+- Create: `packaging/kwin-rasid/metadata.json`
+- Test: `rasid-daemon/src/backends.rs` + `rasid-daemon/src/dbus_api.rs` tests
 
 **Interfaces:**
-- Consumes: `ActiveCache`, `new_active_cache`, `detect_desktop` from Task 1; `WindowSource`, `AnyBackend` from Tasks 2–4. `dirs` is already a `wisp-daemon` dependency.
+- Consumes: `ActiveCache`, `new_active_cache`, `detect_desktop` from Task 1; `WindowSource`, `AnyBackend` from Tasks 2–4. `dirs` is already a `rasid-daemon` dependency.
 - Produces: `pub struct KdeBackend` + `KdeBackend::new(cache: ActiveCache) -> Option<Self>` for Task 6; `pub async fn serve(db: Arc<Db>) -> zbus::Result<(zbus::Connection, ActivityTracker, ActiveCache)>` + `WindowSourcePush` for Task 7.
 
 - [ ] **Step 1: Write the failing test**
 
-Append to `mod tests` in `wisp-daemon/src/backends.rs`:
+Append to `mod tests` in `rasid-daemon/src/backends.rs`:
 
 ```rust
     #[test]
@@ -850,7 +850,7 @@ Append to `mod tests` in `wisp-daemon/src/backends.rs`:
     }
 ```
 
-Append to `wisp-daemon/src/dbus_api.rs` at the end of the file:
+Append to `rasid-daemon/src/dbus_api.rs` at the end of the file:
 
 ```rust
 #[cfg(test)]
@@ -882,10 +882,10 @@ The struct-literal `KdeBackend { cache: ... }` requires the field to exist; the 
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cargo test -p wisp-daemon kde_starts_empty`
+Run: `cargo test -p rasid-daemon kde_starts_empty`
 Expected: FAIL with compilation error `cannot find type 'KdeBackend' in module 'backends'`.
 
-Run: `cargo test -p wisp-daemon push_active_updates_cache`
+Run: `cargo test -p rasid-daemon push_active_updates_cache`
 Expected: FAIL with compilation error `cannot find type 'WindowSourcePush'`.
 
 - [ ] **Step 3: Write minimal implementation**
@@ -936,13 +936,13 @@ New arm block:
         }
 ```
 
-Append after the `WindowSource for SwayBackend` impl in `wisp-daemon/src/backends.rs`:
+Append after the `WindowSource for SwayBackend` impl in `rasid-daemon/src/backends.rs`:
 
 ```rust
-/// KDE: the KWin script `packaging/kwin-wisp` pushes active-window changes over
+/// KDE: the KWin script `packaging/kwin-rasid` pushes active-window changes over
 /// D-Bus (`PushActive`); this backend clones the cached pair (starts ("",""),
 /// fills on first push). `new` returns `Some` when the desktop hint is KDE or
-/// the kwin-wisp script dir exists — a push backend cannot prove liveness
+/// the kwin-rasid script dir exists — a push backend cannot prove liveness
 /// synchronously, so construction is hint-based, not handshake-based.
 pub struct KdeBackend {
     cache: ActiveCache,
@@ -951,11 +951,11 @@ pub struct KdeBackend {
 impl KdeBackend {
     pub fn script_dir() -> Option<PathBuf> {
         let home = dirs::home_dir()?;
-        let user = home.join(".local/share/kwin/scripts/kwin-wisp");
+        let user = home.join(".local/share/kwin/scripts/kwin-rasid");
         if user.is_dir() {
             return Some(user);
         }
-        let sys = PathBuf::from("/usr/share/kwin/scripts/kwin-wisp");
+        let sys = PathBuf::from("/usr/share/kwin/scripts/kwin-rasid");
         if sys.is_dir() {
             return Some(sys);
         }
@@ -984,7 +984,7 @@ impl WindowSource for KdeBackend {
 }
 ```
 
-Edit `wisp-daemon/src/dbus_api.rs`. Old import line 1:
+Edit `rasid-daemon/src/dbus_api.rs`. Old import line 1:
 
 ```rust
 use std::sync::{Arc, Mutex};
@@ -1001,15 +1001,15 @@ Append after the `ActivityTracker` signal impl block (after line 201, before `pu
 
 ```rust
 /// Second D-Bus surface for the KWin script: the daemon owns bus name
-/// `com.saqr.wisp.WindowSource` at `/com/saqr/wisp/WindowSource` with interface
-/// `com.saqr.wisp.WindowSource`. zbus exposes `push_active` as `PushActive`;
+/// `com.saqr.rasid.WindowSource` at `/com/saqr/rasid/WindowSource` with interface
+/// `com.saqr.rasid.WindowSource`. zbus exposes `push_active` as `PushActive`;
 /// the `push_active_updates_cache` test below pins the cache behavior.
 #[derive(Clone)]
 pub struct WindowSourcePush {
     cache: ActiveCache,
 }
 
-#[interface(name = "com.saqr.wisp.WindowSource")]
+#[interface(name = "com.saqr.rasid.WindowSource")]
 impl WindowSourcePush {
     async fn push_active(&self, app: String, title: String) {
         *self.cache.lock().unwrap_or_else(|e| e.into_inner()) = (app, title);
@@ -1017,15 +1017,15 @@ impl WindowSourcePush {
 }
 ```
 
-Replace the whole `serve` function (old `wisp-daemon/src/dbus_api.rs:203-213`):
+Replace the whole `serve` function (old `rasid-daemon/src/dbus_api.rs:203-213`):
 
 ```rust
 pub async fn serve(db: Arc<Db>) -> zbus::Result<(zbus::Connection, ActivityTracker)> {
     let tracker = ActivityTracker::new(db);
     let emitter = tracker.clone();
     let conn = ConnectionBuilder::session()?
-        .name("com.saqr.wisp")?
-        .serve_at("/com/saqr/wisp", tracker)?
+        .name("com.saqr.rasid")?
+        .serve_at("/com/saqr/rasid", tracker)?
         .build()
         .await?;
     emitter.set_connection(conn.clone());
@@ -1042,10 +1042,10 @@ pub async fn serve(db: Arc<Db>) -> zbus::Result<(zbus::Connection, ActivityTrack
     let cache = new_active_cache();
     let push = WindowSourcePush { cache: cache.clone() };
     let conn = ConnectionBuilder::session()?
-        .name("com.saqr.wisp")?
-        .name("com.saqr.wisp.WindowSource")?
-        .serve_at("/com/saqr/wisp", tracker)?
-        .serve_at("/com/saqr/wisp/WindowSource", push)?
+        .name("com.saqr.rasid")?
+        .name("com.saqr.rasid.WindowSource")?
+        .serve_at("/com/saqr/rasid", tracker)?
+        .serve_at("/com/saqr/rasid/WindowSource", push)?
         .build()
         .await?;
     emitter.set_connection(conn.clone());
@@ -1065,13 +1065,13 @@ New line:
     let (_conn, tracker, _kde_cache) = dbus_api::serve(db.clone()).await.unwrap();
 ```
 
-Create `packaging/kwin-wisp/contents/code/main.js` with exactly:
+Create `packaging/kwin-rasid/contents/code/main.js` with exactly:
 
 ```js
-// kwin-wisp: push active-window changes to the Wisp daemon over D-Bus.
-var SERVICE = "com.saqr.wisp.WindowSource";
-var PATH = "/com/saqr/wisp/WindowSource";
-var IFACE = "com.saqr.wisp.WindowSource";
+// kwin-rasid: push active-window changes to the Rasid daemon over D-Bus.
+var SERVICE = "com.saqr.rasid.WindowSource";
+var PATH = "/com/saqr/rasid/WindowSource";
+var IFACE = "com.saqr.rasid.WindowSource";
 
 function pushActive(client) {
     var app = "";
@@ -1099,17 +1099,17 @@ try {
 } catch (e) {}
 ```
 
-Create `packaging/kwin-wisp/metadata.json` with exactly:
+Create `packaging/kwin-rasid/metadata.json` with exactly:
 
 ```json
 {
     "KPlugin": {
-        "Authors": [{ "Name": "Wisp" }],
-        "Description": "Pushes active-window changes to the Wisp activity tracker over D-Bus.",
+        "Authors": [{ "Name": "Rasid" }],
+        "Description": "Pushes active-window changes to the Rasid activity tracker over D-Bus.",
         "EnabledByDefault": true,
-        "Id": "kwin-wisp",
+        "Id": "kwin-rasid",
         "License": "MIT",
-        "Name": "kwin-wisp",
+        "Name": "kwin-rasid",
         "Version": "1.0"
     },
     "X-Plasma-API": "javascript",
@@ -1119,17 +1119,17 @@ Create `packaging/kwin-wisp/metadata.json` with exactly:
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `cargo test -p wisp-daemon backends::tests::kde dbus_api::tests`
-Expected: PASS — kde tests plus `push_active_updates_cache` all pass; full suite `cargo test -p wisp-daemon backends` shows 12 passed, 0 failed.
+Run: `cargo test -p rasid-daemon backends::tests::kde dbus_api::tests`
+Expected: PASS — kde tests plus `push_active_updates_cache` all pass; full suite `cargo test -p rasid-daemon backends` shows 12 passed, 0 failed.
 
-Run: `cargo build -p wisp-daemon`
+Run: `cargo build -p rasid-daemon`
 Expected: success (the `_kde_cache` binding keeps `main.rs` compiling until Task 7).
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add wisp-daemon/src/backends.rs wisp-daemon/src/dbus_api.rs wisp-daemon/src/main.rs packaging/kwin-wisp/contents/code/main.js packaging/kwin-wisp/metadata.json
-git commit -m "feat(daemon): add KDE push backend, PushActive API, kwin-wisp script"
+git add rasid-daemon/src/backends.rs rasid-daemon/src/dbus_api.rs rasid-daemon/src/main.rs packaging/kwin-rasid/contents/code/main.js packaging/kwin-rasid/metadata.json
+git commit -m "feat(daemon): add KDE push backend, PushActive API, kwin-rasid script"
 ```
 
 ---
@@ -1137,9 +1137,9 @@ git commit -m "feat(daemon): add KDE push backend, PushActive API, kwin-wisp scr
 ### Task 6: X11 backend + COSMIC slot + `chain_order` + `pick_backend`
 
 **Files:**
-- Modify: `wisp-daemon/Cargo.toml` (add `x11rb`)
-- Modify: `wisp-daemon/src/backends.rs` (add `X11`/`Cosmic` variants + arms + structs + `chain_order` + `pick_backend`)
-- Test: `wisp-daemon/src/backends.rs` (`mod tests`: append chain-order tests)
+- Modify: `rasid-daemon/Cargo.toml` (add `x11rb`)
+- Modify: `rasid-daemon/src/backends.rs` (add `X11`/`Cosmic` variants + arms + structs + `chain_order` + `pick_backend`)
+- Test: `rasid-daemon/src/backends.rs` (`mod tests`: append chain-order tests)
 
 **Interfaces:**
 - Consumes: every backend constructor from Tasks 2–5 with the exact names `GnomeBackend::new()`, `KdeBackend::new(cache)`, `HyprlandBackend::new()`, `SwayBackend::new()`; `detect_desktop` from Task 1.
@@ -1147,7 +1147,7 @@ git commit -m "feat(daemon): add KDE push backend, PushActive API, kwin-wisp scr
 
 - [ ] **Step 1: Write the failing test**
 
-Append to `mod tests` in `wisp-daemon/src/backends.rs`:
+Append to `mod tests` in `rasid-daemon/src/backends.rs`:
 
 ```rust
     fn order_of(hints: &[&str]) -> Vec<&'static str> {
@@ -1190,16 +1190,16 @@ Append to `mod tests` in `wisp-daemon/src/backends.rs`:
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cargo test -p wisp-daemon chain_orders_hint_first`
+Run: `cargo test -p rasid-daemon chain_orders_hint_first`
 Expected: FAIL with compilation error `cannot find function 'chain_order'`.
 
 - [ ] **Step 3: Write minimal implementation**
 
-Edit `wisp-daemon/Cargo.toml`. Old block:
+Edit `rasid-daemon/Cargo.toml`. Old block:
 
 ```toml
 [dependencies]
-wisp-core = { path = "../wisp-core" }
+rasid-core = { path = "../rasid-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 zbus = "4"
@@ -1213,7 +1213,7 @@ New block (one line added, alphabetical position kept):
 
 ```toml
 [dependencies]
-wisp-core = { path = "../wisp-core" }
+rasid-core = { path = "../rasid-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 x11rb = "0.13"
@@ -1276,7 +1276,7 @@ New arm block (final):
         }
 ```
 
-Append at the end of `wisp-daemon/src/backends.rs`:
+Append at the end of `rasid-daemon/src/backends.rs`:
 
 ```rust
 use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
@@ -1462,13 +1462,13 @@ pub fn pick_backend(kde_cache: &ActiveCache) -> Option<AnyBackend> {
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `cargo test -p wisp-daemon backends::tests`
+Run: `cargo test -p rasid-daemon backends::tests`
 Expected: PASS — `test result: ok. 15 passed; 0 failed` (12 prior + 3 chain tests).
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add wisp-daemon/Cargo.toml wisp-daemon/src/backends.rs
+git add rasid-daemon/Cargo.toml rasid-daemon/src/backends.rs
 git commit -m "feat(daemon): add X11 backend, COSMIC slot, pick_backend chain"
 ```
 
@@ -1477,10 +1477,10 @@ git commit -m "feat(daemon): add X11 backend, COSMIC slot, pick_backend chain"
 ### Task 7: `HotBackend` + `wait_for_backend` + rewire `main.rs` + delete `gnome.rs`
 
 **Files:**
-- Modify: `wisp-daemon/src/backends.rs` (add `HotBackend`, `wait_for_backend`)
-- Modify: `wisp-daemon/src/main.rs` (delete old `pick_backend`/`wait_for_backend`, use `backends::wait_for_backend`)
-- Delete: `wisp-daemon/src/gnome.rs` (`git rm`)
-- Test: `wisp-daemon/src/backends.rs` (`mod tests`: append HotBackend test)
+- Modify: `rasid-daemon/src/backends.rs` (add `HotBackend`, `wait_for_backend`)
+- Modify: `rasid-daemon/src/main.rs` (delete old `pick_backend`/`wait_for_backend`, use `backends::wait_for_backend`)
+- Delete: `rasid-daemon/src/gnome.rs` (`git rm`)
+- Test: `rasid-daemon/src/backends.rs` (`mod tests`: append HotBackend test)
 
 **Interfaces:**
 - Consumes: `pick_backend`, `AnyBackend`, `ActiveCache` from Tasks 1–6; `dbus_api::serve` 3-tuple from Task 5.
@@ -1488,7 +1488,7 @@ git commit -m "feat(daemon): add X11 backend, COSMIC slot, pick_backend chain"
 
 - [ ] **Step 1: Write the failing test**
 
-Append to `mod tests` in `wisp-daemon/src/backends.rs`:
+Append to `mod tests` in `rasid-daemon/src/backends.rs`:
 
 ```rust
     #[test]
@@ -1523,12 +1523,12 @@ Note: the unknown-DE run falls back to `Idle` (all native probes fail without en
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cargo test -p wisp-daemon hot_backend_delegates_to_inner`
+Run: `cargo test -p rasid-daemon hot_backend_delegates_to_inner`
 Expected: FAIL with compilation error `cannot find type 'HotBackend'`.
 
 - [ ] **Step 3: Write minimal implementation**
 
-Append at the end of `wisp-daemon/src/backends.rs`:
+Append at the end of `rasid-daemon/src/backends.rs`:
 
 ```rust
 /// Swappable handle that IS the `WindowSource`: the tracker loop keeps polling
@@ -1586,7 +1586,7 @@ pub fn wait_for_backend(kde_cache: ActiveCache) -> HotBackend {
 }
 ```
 
-Rewire `wisp-daemon/src/main.rs`. Old lines 1–31:
+Rewire `rasid-daemon/src/main.rs`. Old lines 1–31:
 
 ```rust
 mod backends; mod dbus_api; mod gnome; mod logind; mod mpris; mod systemd;
@@ -1596,9 +1596,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use wisp_core::db::Db;
-use wisp_core::tracker::{run_tracker_loop, unix_now, SysEvents, WindowSource};
-use wisp_core::watcher::spawn_file_watcher;
+use rasid_core::db::Db;
+use rasid_core::tracker::{run_tracker_loop, unix_now, SysEvents, WindowSource};
+use rasid_core::watcher::spawn_file_watcher;
 use gnome::GnomeBackend;
 
 fn pick_backend() -> Option<impl WindowSource> {
@@ -1610,7 +1610,7 @@ fn pick_backend() -> Option<impl WindowSource> {
 }
 
 /// The daemon starts at login before gnome-shell finishes loading extensions,
-/// so retry until the Wisp extension owns its bus name.
+/// so retry until the Rasid extension owns its bus name.
 fn wait_for_backend() -> impl WindowSource {
     loop {
         if let Some(b) = pick_backend() {
@@ -1631,9 +1631,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use wisp_core::db::Db;
-use wisp_core::tracker::{run_tracker_loop, unix_now, SysEvents};
-use wisp_core::watcher::spawn_file_watcher;
+use rasid_core::db::Db;
+use rasid_core::tracker::{run_tracker_loop, unix_now, SysEvents};
+use rasid_core::watcher::spawn_file_watcher;
 use backends::wait_for_backend;
 ```
 
@@ -1660,22 +1660,22 @@ The tracker spawn block (old `main.rs:86-98`) stays byte-identical — `run_trac
 Delete the moved-from file:
 
 ```bash
-git rm wisp-daemon/src/gnome.rs
+git rm rasid-daemon/src/gnome.rs
 ```
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `cargo test -p wisp-daemon`
+Run: `cargo test -p rasid-daemon`
 Expected: PASS — all daemon tests pass including the 2 new HotBackend tests (`test result: ok. 19 passed; 0 failed` across `backends::tests` + `dbus_api::tests`; exact count may vary by one if the environment probes differ, but zero failures).
 
-Run: `cargo build -p wisp-daemon`
+Run: `cargo build -p rasid-daemon`
 Expected: success with no errors.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add wisp-daemon/src/backends.rs wisp-daemon/src/main.rs
-git rm wisp-daemon/src/gnome.rs
+git add rasid-daemon/src/backends.rs rasid-daemon/src/main.rs
+git rm rasid-daemon/src/gnome.rs
 git commit -m "feat(daemon): hot-swappable AnyBackend selection, remove gnome module"
 ```
 
@@ -1687,13 +1687,13 @@ git commit -m "feat(daemon): hot-swappable AnyBackend selection, remove gnome mo
 
 **Interfaces:**
 - Consumes: the finished tree from Task 7.
-- Produces: release confidence: green workspace tests for `wisp-daemon` + `wisp-core`, and manual per-DE evidence.
+- Produces: release confidence: green workspace tests for `rasid-daemon` + `rasid-core`, and manual per-DE evidence.
 
 - [ ] **Step 1: Write the failing test**
 
 No new test code: this task runs the accumulated suites. The "failing" gate is explicit — run the full daemon + core suites and require zero failures:
 
-Run: `cargo test -p wisp-daemon -p wisp-core`
+Run: `cargo test -p rasid-daemon -p rasid-core`
 Expected (gate): every suite reports `test result: ok`, zero `FAILED`, zero compilation errors. Any failure sends the worker back to the owning task's code before proceeding.
 
 - [ ] **Step 2: Run test to verify it fails**
@@ -1706,32 +1706,32 @@ No new code. If the gate in Step 1 is red, fix the owning task's code with the s
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `cargo test -p wisp-daemon -p wisp-core`
+Run: `cargo test -p rasid-daemon -p rasid-core`
 Expected: PASS — all suites `ok`, e.g.:
 
 ```
 test result: ok. <N> passed; 0 failed; 0 ignored
 ```
 
-Run: `cargo build -p wisp-daemon`
+Run: `cargo build -p rasid-daemon`
 Expected: `Finished dev profile` with no errors.
 
 Manual matrix (tracking rows only; autostart/tray belong to their own plans). On each DE, run the debug daemon and check the winner log line plus a live window change:
 
 ```bash
-./target/debug/wisp-daemon
+./target/debug/rasid-daemon
 ```
 
 Expected log lines per DE:
 
 - GNOME with extension → `GNOME Shell extension backend active`
-- Plasma with kwin-wisp installed → `KDE KWin script backend active`
+- Plasma with kwin-rasid installed → `KDE KWin script backend active`
 - Hyprland → `Hyprland socket backend active`
 - Sway → `Sway i3-ipc backend active`
 - XFCE / Cinnamon / MATE → `X11 backend active`
 - Bare session with none of the above → `no native backend found; idle backend active`
 
-KDE end-to-end check: install the script dir (`~/.local/share/kwin/scripts/kwin-wisp` containing `contents/code/main.js` + `metadata.json`), enable the script in System Settings → Window Management → KWin Scripts, switch windows, confirm the daemon logs window changes. Regression check on GNOME: with no other DE signals present, the daemon must pick the GNOME backend exactly as before (same `GetActive` path, moved verbatim).
+KDE end-to-end check: install the script dir (`~/.local/share/kwin/scripts/kwin-rasid` containing `contents/code/main.js` + `metadata.json`), enable the script in System Settings → Window Management → KWin Scripts, switch windows, confirm the daemon logs window changes. Regression check on GNOME: with no other DE signals present, the daemon must pick the GNOME backend exactly as before (same `GetActive` path, moved verbatim).
 
 - [ ] **Step 5: Commit**
 

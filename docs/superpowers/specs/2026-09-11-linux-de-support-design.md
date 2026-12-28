@@ -14,29 +14,29 @@ Status: Approved (Scope C broad, Parity C, Accurate-first A, Option 1 backend ch
 - **Option 1 backend chain:** one `AnyBackend` enum in the daemon, first probe win,
   single 1s `run_tracker_loop` unchanged.
 
-## 1/3 — Backend chain (`wisp-daemon/src/backends.rs`)
+## 1/3 — Backend chain (`rasid-daemon/src/backends.rs`)
 
 New module `backends.rs` exposing one type implementing the existing
-`wisp_core::tracker::WindowSource` trait (`wisp-core/src/tracker.rs:17`):
+`rasid_core::tracker::WindowSource` trait (`rasid-core/src/tracker.rs:17`):
 
 ```rust
 pub enum AnyBackend { Gnome(GnomeBackend), Kde(KdeBackend), Hyprland(HyprlandBackend),
                       Sway(SwayBackend), Cosmic(CosmicBackend), X11(X11Backend), Idle }
 ```
 
-`GnomeBackend` moves as-is from `wisp-daemon/src/gnome.rs` (poll `GetActive` on
-`com.saqr.wisp.WindowSource` `/com/saqr/wisp/WindowSource`). Probe order is fixed:
+`GnomeBackend` moves as-is from `rasid-daemon/src/gnome.rs` (poll `GetActive` on
+`com.saqr.rasid.WindowSource` `/com/saqr/rasid/WindowSource`). Probe order is fixed:
 
 1. **GNOME (existing)** — `GnomeBackend::new()` (`NameHasOwner` check). Code moves unchanged
-   from `wisp-daemon/src/gnome.rs` into `backends.rs`; `gnome.rs` is deleted.
-2. **KDE** — KWin script `packaging/kwin-wisp/contents/code/main.js` pushes active-window
-   changes via `callDBus("com.saqr.wisp.WindowSource", "/com/saqr/wisp/WindowSource",
-   "com.saqr.wisp.WindowSource", "PushActive", app, title)`. The daemon's existing D-Bus
-   server (`wisp-daemon/src/dbus_api.rs`) gains a `PushActive(app: String, title: String)`
+   from `rasid-daemon/src/gnome.rs` into `backends.rs`; `gnome.rs` is deleted.
+2. **KDE** — KWin script `packaging/kwin-rasid/contents/code/main.js` pushes active-window
+   changes via `callDBus("com.saqr.rasid.WindowSource", "/com/saqr/rasid/WindowSource",
+   "com.saqr.rasid.WindowSource", "PushActive", app, title)`. The daemon's existing D-Bus
+   server (`rasid-daemon/src/dbus_api.rs`) gains a `PushActive(app: String, title: String)`
    method that writes an `Arc<Mutex<(String, String)>>` cache. `KdeBackend` holds a clone
    of that `Arc`; its `active_window()` clones the cached pair (starts `("","")`, fills
    on first push). `KdeBackend::new(cache)` returns `Some` when the desktop hint is KDE
-   or the kwin-wisp script dir exists — a push backend cannot prove liveness
+   or the kwin-rasid script dir exists — a push backend cannot prove liveness
    synchronously, so construction is hint-based, not handshake-based.
 3. **Hyprland** — request socket `$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket.sock`:
    send `j/activewindow`, parse JSON `{class, title}` → `(class, title)`. Fallback:
@@ -58,7 +58,7 @@ any error → `("","")` for that poll). Poll cadence stays 1s — owned by
 `wayland-client` only if the COSMIC implementation proves to need it — otherwise
 COSMIC falls through to X11/Idle with no new hard dependency.
 
-## 2/3 — Detection + fallback (`wisp-daemon/src/main.rs`)
+## 2/3 — Detection + fallback (`rasid-daemon/src/main.rs`)
 
 ```rust
 fn detect_desktop() -> Vec<String>;   // normalized hints, strongest first
@@ -97,44 +97,44 @@ impl WindowSource for HotBackend {
 
 `wait_for_backend()` spawns the 5s retry thread holding a clone of the `Arc`; the tracker
 loop keeps polling `HotBackend` at 1s, unaffected by swaps. `run_tracker_loop` itself
-(`wisp-core/src/tracker.rs:55`) is unchanged.
+(`rasid-core/src/tracker.rs:55`) is unchanged.
 
 ## 3/3 — Autostart + tray + testing
 
 ### Autostart (primary mechanism, all DEs)
 
 Daemon owns `install_autostart()` / `uninstall_autostart()` writing
-`~/.config/autostart/wisp.desktop`:
+`~/.config/autostart/rasid.desktop`:
 
 ```ini
 [Desktop Entry]
 Type=Application
-Name=Wisp
-Exec=<absolute path of current wisp-daemon>
+Name=Rasid
+Exec=<absolute path of current rasid-daemon>
 NoDisplay=true
 X-GNOME-Autostart-enabled=true
 ```
 
 `Exec` is resolved from `std::env::current_exe()` at install time. No `OnlyShowIn`
-(the entry must start on every DE). CLI: `wisp-daemon --install` writes the file and
-exits 0; `wisp-daemon --uninstall` removes it and exits 0; both are parsed in `main()`
+(the entry must start on every DE). CLI: `rasid-daemon --install` writes the file and
+exits 0; `rasid-daemon --uninstall` removes it and exits 0; both are parsed in `main()`
 before normal startup. The Settings UI toggle calls these via a tauri command that
 spawns the daemon binary with the flag (daemon is the single writer of the file).
 
-### `wisp.service` (optional, loosened)
+### `rasid.service` (optional, loosened)
 
-Keep `systemd::install()` (`wisp-daemon/src/systemd.rs`) as best-effort, but loosen the
+Keep `systemd::install()` (`rasid-daemon/src/systemd.rs`) as best-effort, but loosen the
 unit so it is valid outside GNOME:
 
 ```ini
 [Unit]
-Description=Wisp Activity Tracker
+Description=Rasid Activity Tracker
 After=default.target
 
 [Service]
 Type=dbus
-BusName=com.saqr.wisp
-ExecStart=<abs>/wisp-daemon
+BusName=com.saqr.rasid
+ExecStart=<abs>/rasid-daemon
 Restart=on-failure
 RestartSec=2
 
@@ -148,7 +148,7 @@ stay ignored; the `.desktop` entry is the primary autostart path.
 
 ### Tray (shared setup)
 
-Move `TrayIconBuilder` out of the Windows-only `setup` (`wisp-ui/src-tauri/src/lib.rs:599`)
+Move `TrayIconBuilder` out of the Windows-only `setup` (`rasid-ui/src-tauri/src/lib.rs:599`)
 into the common builder setup with a minimal `Menu` (reuse the existing show/quit items;
 an empty menu breaks some Linux hosts, so keep at least those two). Linux dependency:
 `libayatana-appindicator3` (+ dev headers at build time); document in README/packaging.
