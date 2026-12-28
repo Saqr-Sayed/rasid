@@ -81,12 +81,6 @@ pub fn t(lang: Lang, key: &str) -> String {
         "overview.breakdown" => {
             return if lang == Lang::Ar { "توزيع الوقت" } else { "Time breakdown" }.to_string()
         }
-        "overview.rhythm" => {
-            return if lang == Lang::Ar { "إيقاع الأسبوع" } else { "Weekly rhythm" }.to_string()
-        }
-        "overview.rhythmYear" => {
-            return if lang == Lang::Ar { "إيقاع السنة" } else { "Yearly rhythm" }.to_string()
-        }
         "overview.topApps" => {
             return if lang == Lang::Ar { "أكثر التطبيقات" } else { "Top apps" }.to_string()
         }

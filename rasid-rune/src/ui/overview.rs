@@ -385,52 +385,6 @@ fn gauge_card(
         );
     }
 
-    // Weekly rhythm mini bars (selected column highlighted).
-    let max_total = ov.columns.iter().map(|c| c.total_secs).max().unwrap_or(0).max(1);
-    let bar_w = if ov.columns.len() > 8 { 12.0 } else { 16.0 };
-    let mut rhythm = row().key("ov-rhythm").w_full().h(86.0).gap(6.0).items_end();
-    for (idx, c) in ov.columns.iter().enumerate() {
-        let frac = (c.total_secs.max(0) as f32 / max_total as f32).clamp(0.0, 1.0);
-        let bar_h = (frac * 54.0).max(5.0);
-        let color = if c.is_today {
-            p.accent
-        } else if c.is_selected {
-            p.accent_2
-        } else if dark {
-            p.track.brightness(1.6)
-        } else {
-            p.border.brightness(0.86)
-        };
-        let label = match s.period {
-            Period::Day => {
-                let full = t(lang, &format!("weekdays.full.{}", idx % 7));
-                full.chars().next().map(|ch| ch.to_string()).unwrap_or_default()
-            }
-            Period::Week | Period::Month => String::new(),
-        };
-        let mut item = col()
-            .key(format!("ov-rhythm-{idx}"))
-            .grow(1.0)
-            .min_w(0.0)
-            .gap(6.0)
-            .items_center()
-            .child(
-                col()
-                    .h(54.0)
-                    .justify_end()
-                    .items_center()
-                    .child(el().w(bar_w).h(bar_h).radius(5.0).fill(color)),
-            );
-        if !label.is_empty() {
-            item = item.child(
-                text(label)
-                    .font(common::style(10.5, if c.is_today { 800.0 } else { 600.0 }))
-                    .color(if c.is_today { p.accent } else { p.ink_muted }),
-            );
-        }
-        rhythm = rhythm.child(item);
-    }
-
     let center = col()
         .key("ov-gauge-center")
         .w_full()
@@ -465,27 +419,6 @@ fn gauge_card(
                 .child(el().size(8.0, 8.0).radius(4.0).fill(p.positive)),
         )
         .child(center)
-        .child(el().key("ov-gauge-divider").w_full().h(1.0).fill(p.border))
-        .child(
-            col()
-                .key("ov-gauge-rhythm")
-                .w_full()
-                .gap(12.0)
-                .child(
-                    text(t(
-                        lang,
-                        if s.period == Period::Month {
-                            "overview.rhythmYear"
-                        } else {
-                            "overview.rhythm"
-                        },
-                    ))
-                    .font(common::style(13.0, 700.0))
-                    .color(p.ink_muted)
-                    .w_full(),
-                )
-                .child(rhythm),
-        )
 }
 
 fn chart(

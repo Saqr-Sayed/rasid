@@ -610,6 +610,18 @@ mod tests {
     }
 
     #[test]
+    fn overview_day_chart_renders_day_columns_once() {
+        let mut state = State::default();
+        scene_overview(&mut state);
+        let mut rt = Runtime::new(state, ui::view, (1400.0, 900.0), Env { system_dark: false, scale: 1.0 });
+        rt.frame(0.0);
+        let keys: Vec<String> = rt.elements().into_iter().filter_map(|e| e.key).collect();
+        let cols = keys.iter().filter(|k| k.starts_with("ov-col-")).count();
+        assert_eq!(cols, 7);
+        assert!(!keys.iter().any(|k| k.starts_with("ov-rhythm") || k == "ov-gauge-rhythm"));
+    }
+
+    #[test]
     fn rtl_header_and_pages_render_unique_keys_in_headless_runtime() {
         let mut state = State::default();
         scene_overview(&mut state);
