@@ -56,7 +56,23 @@ pub fn days_of_week(offset: i64) -> Vec<i64> {
 /// Day range in seconds: `[start of day, last second of day]`.
 pub fn day_range(ts: i64) -> (i64, i64) {
     let s = start_of_day(ts);
-    (s, s + 86400 - 1)
+    let e = add_days(s, 1) - 1;
+    (s, e)
+}
+
+/// Parse a local `YYYY-MM-DD` date into the start or end of that day.
+pub fn parse_date_bound(raw: &str, end_of_day: bool) -> Option<i64> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let date = NaiveDate::parse_from_str(raw, "%Y-%m-%d").ok()?;
+    let start = midnight_ts(date);
+    if end_of_day {
+        Some(add_days(start, 1) - 1)
+    } else {
+        Some(start)
+    }
 }
 
 /// Month range in seconds: `[first second of month, last second of month]`.
@@ -159,5 +175,18 @@ mod tests {
         let ed = Local.timestamp_opt(e, 0).unwrap();
         assert_eq!((sd.month(), sd.day()), (1, 1));
         assert_eq!((ed.month(), ed.day()), (12, 31));
+    }
+
+    #[test]
+    fn parse_date_bound_covers_local_day() {
+        let start = parse_date_bound("2026-10-09", false).unwrap();
+        let end = parse_date_bound(" 2026-10-09 ", true).unwrap();
+        let sd = Local.timestamp_opt(start, 0).unwrap();
+        let ed = Local.timestamp_opt(end, 0).unwrap();
+        assert_eq!((sd.hour(), sd.minute(), sd.day()), (0, 0, 9));
+        assert_eq!((ed.hour(), ed.minute(), ed.day()), (23, 59, 9));
+        assert_eq!(end - start, 86400 - 1);
+        assert!(parse_date_bound("", false).is_none());
+        assert!(parse_date_bound("09/10/2026", false).is_none());
     }
 }

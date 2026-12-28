@@ -37,6 +37,28 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .gap(10.0)
         .child(toolbar(s, p, lang));
 
+    if let Some(detail) = &s.snapshot.storage_error {
+        main = main.child(
+            row()
+                .key("storage-error-banner")
+                .w_full()
+                .center_y()
+                .gap(8.0)
+                .fill(p.danger_soft)
+                .border(1.0, p.danger)
+                .radius(12.0)
+                .px(14.0)
+                .py(9.0)
+                .child(
+                    text(tf(lang, "app.storage.error", &[("detail", detail)]))
+                        .font(common::style(13.5, 700.0))
+                        .color(p.danger)
+                        .grow(1.0)
+                        .wrap(),
+                ),
+        );
+    }
+
     let mut alerts = s.active_warnings(lang);
     alerts.extend(s.active_banners(lang));
     if !alerts.is_empty() {

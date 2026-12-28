@@ -37,6 +37,26 @@ impl ActivityTracker {
 impl ActivityTracker {
     async fn ping(&self) -> bool { true }
 
+    async fn get_storage_error(&self) -> String {
+        self.db.storage_error().unwrap_or_default()
+    }
+
+    async fn backup_database(&self, to_path: &str) -> String {
+        self.db.backup_to(to_path).err().unwrap_or_default()
+    }
+
+    async fn export_csv(&self, from: i64, to: i64, path: &str) -> String {
+        self.db.export_csv(from, to, path).err().unwrap_or_default()
+    }
+
+    async fn restore_database(&self, from_path: &str, confirmed: bool) -> String {
+        self.db.restore_from(from_path, confirmed).err().unwrap_or_default()
+    }
+
+    async fn prune_logs(&self, now: i64) -> u32 {
+        self.db.prune_logs(now) as u32
+    }
+
     async fn get_status(&self) -> (bool, i64, String, String) {
         let (since, app, title) = self.db.get_status();
         (since > 0, since, app, title)

@@ -174,6 +174,11 @@ pub struct Snapshot {
     pub insights: Option<Insights>,
     pub focus_until: i64,
     pub focus_minutes: i64,
+    pub storage_error: Option<String>,
+    pub maintenance_error: Option<String>,
+    pub week_start: i64,
+    pub review_note: String,
+    pub retention_months: i64,
 }
 
 impl Snapshot {
@@ -208,7 +213,12 @@ impl Snapshot {
             && self.login_item_supported == other.login_item_supported
             && self.insights == other.insights
             && self.focus_until == other.focus_until
-            && self.focus_minutes == other.focus_minutes;
+            && self.focus_minutes == other.focus_minutes
+            && self.storage_error == other.storage_error
+            && self.maintenance_error == other.maintenance_error
+            && self.week_start == other.week_start
+            && self.review_note == other.review_note
+            && self.retention_months == other.retention_months;
         if !same {
             return false;
         }
@@ -266,6 +276,12 @@ pub enum Command {
     SetLoginItem(bool),
     SetFocusUntil(i64),
     SetFocusMinutes(i64),
+    BackupDatabase(String),
+    ExportCsv(String, i64, i64),
+    RestoreDatabase(String, bool),
+    SetRetention(i64),
+    PruneLogs,
+    SetReviewNote(i64, String),
 }
 
 impl Command {
@@ -321,6 +337,17 @@ impl Command {
             Command::SetFocusMinutes(minutes) => {
                 client.set_setting("focus_minutes", &minutes.to_string()).await;
             }
+            Command::SetRetention(months) => {
+                let value = if matches!(months, 3 | 6 | 12) { months } else { 0 };
+                client.set_setting("retention_months", &value.to_string()).await;
+            }
+            Command::SetReviewNote(week, note) => {
+                client.set_setting(&format!("review_note:{week}"), &note).await;
+            }
+            Command::BackupDatabase(_)
+            | Command::ExportCsv(_, _, _)
+            | Command::RestoreDatabase(_, _)
+            | Command::PruneLogs => {}
         }
     }
 }
@@ -409,6 +436,13 @@ pub fn parse_focus_minutes(raw: Option<&str>) -> i64 {
 
 pub fn focus_expired(until: i64, now: i64) -> bool {
     until > 0 && now >= until
+}
+
+pub fn parse_retention(raw: &str) -> i64 {
+    match raw.trim().parse::<i64>().ok() {
+        Some(m) if matches!(m, 3 | 6 | 12) => m,
+        _ => 0,
+    }
 }
 
 fn to_insight_log(e: &LogEntry) -> InsightLog {
@@ -511,6 +545,7 @@ pub async fn fetch_snapshot(
     let (w_from, _) = dates::day_range(days[0]);
     let (_, w_to) = dates::day_range(days[6]);
     let (cur_from, _) = dates::day_range(cur[0]);
+    let week_start = dates::start_of_day(cur[0]);
     let (_, cur_to) = dates::day_range(cur[6]);
     let (m_from, m_to) = dates::month_range(sel_mid);
     let (nm_from, nm_to) = dates::month_range(now);
@@ -606,6 +641,15 @@ pub async fn fetch_snapshot(
                         Vec::new()
                     }
                 },
+                client.get_storage_error(),
+                client.get_setting("retention_months"),
+                async {
+                    if spec.insights_open {
+                        client.get_setting(&format!("review_note:{week_start}")).await
+                    } else {
+                        String::new()
+                    }
+                },
             )
         },
         async {
@@ -629,7 +673,7 @@ pub async fn fetch_snapshot(
         },
     );
     let (schedule_rows, day, today_extra, week, cur_week, month, now_month, year_new, hist_new, insight_entries) = ranges;
-    let (lang_setting, theme_setting, categories, focus_until_raw, focus_minutes_raw, goal_rows) = meta;
+    let (lang_setting, theme_setting, categories, focus_until_raw, focus_minutes_raw, goal_rows, storage_err_raw, retention_raw, review_note) = meta;
     let limits: Vec<LimitRule> = schedule_rows.into_iter().map(LimitRule::from_schedule).collect();
     let goals: Vec<Goal> = goal_rows.into_iter().map(Goal::from_tuple).collect();
     let (report_new, content_new) = analysis;
@@ -739,7 +783,6 @@ pub async fn fetch_snapshot(
     let (insights, goal_progress, limit_streaks) = if spec.insights_open {
         let insight_logs: Vec<InsightLog> = insight_entries.iter().map(to_insight_log).collect();
         let insight_day_logs: Vec<DayLog> = insight_entries.iter().map(to_day_log).collect();
-        let week_start = dates::start_of_day(cur[0]);
         let insights = Some(compute_insights(&insight_logs, week_start, now));
         let progress = compute_goal_progress(&insight_logs, &goals, week_start, now);
         let streaks = limit_streaks(&insight_day_logs, &limits, week_start, now);
@@ -856,6 +899,11 @@ pub async fn fetch_snapshot(
         insights,
         focus_until: focus_until_raw.trim().parse::<i64>().unwrap_or(0).max(0),
         focus_minutes: parse_focus_minutes(Some(&focus_minutes_raw)),
+        storage_error: (!storage_err_raw.is_empty()).then_some(storage_err_raw),
+        maintenance_error: None,
+        week_start,
+        review_note,
+        retention_months: parse_retention(&retention_raw),
     }
 }
 
@@ -899,6 +947,7 @@ pub fn spawn_worker(handle: AppHandle<State>, initial_spec: QuerySpec) -> Unboun
                 let mut notified_once = false;
                 let mut last_notified: HashMap<String, i64> = HashMap::new();
                 let mut last_warned: HashMap<String, i64> = HashMap::new();
+                let mut maintenance_error: Option<String> = None;
                 let mut login_dirty = true;
                 let mut login_enabled = false;
                 let mut login_supported = false;
@@ -907,9 +956,13 @@ pub fn spawn_worker(handle: AppHandle<State>, initial_spec: QuerySpec) -> Unboun
                         tokio::select! {
                             msg = rx.recv() => {
                                 let Some(msg) = msg else { break };
-                                login_dirty |= apply_msg(&client, &mut spec, &mut cache, msg).await;
+                                let (login, outcome) = apply_msg(&client, &mut spec, &mut cache, msg).await;
+                                login_dirty |= login;
+                                apply_maintenance_outcome(&mut maintenance_error, outcome);
                                 while let Ok(msg) = rx.try_recv() {
-                                    login_dirty |= apply_msg(&client, &mut spec, &mut cache, msg).await;
+                                    let (login, outcome) = apply_msg(&client, &mut spec, &mut cache, msg).await;
+                                    login_dirty |= login;
+                                    apply_maintenance_outcome(&mut maintenance_error, outcome);
                                 }
                             }
                             _ = timer.tick() => {}
@@ -926,6 +979,7 @@ pub fn spawn_worker(handle: AppHandle<State>, initial_spec: QuerySpec) -> Unboun
                         let mut snap = fetch_snapshot(&client, current, &mut cache).await;
                         snap.login_item_enabled = login_enabled;
                         snap.login_item_supported = login_supported;
+                        snap.maintenance_error = maintenance_error.clone();
                         let lang = i18n::resolve_lang(&snap.lang_setting);
                         let mut focus_finished = false;
                         if focus_expired(snap.focus_until, snap.now) {
@@ -985,26 +1039,73 @@ pub fn spawn_worker(handle: AppHandle<State>, initial_spec: QuerySpec) -> Unboun
     worker_tx
 }
 
-/// Returns true when login-item state must be re-read.
+fn apply_maintenance_outcome(
+    slot: &mut Option<String>,
+    outcome: Option<Result<(), String>>,
+) {
+    if let Some(result) = outcome {
+        match result {
+            Ok(()) => *slot = None,
+            Err(err) => {
+                eprintln!("rasid-rune: maintenance failed: {err}");
+                *slot = Some(err);
+            }
+        }
+    }
+}
+
+/// Returns (login-item changed, optional maintenance result).
 async fn apply_msg(
     client: &DataClient,
     spec: &mut Option<QuerySpec>,
     cache: &mut HeavyCache,
     msg: WorkerMsg,
-) -> bool {
+) -> (bool, Option<Result<(), String>>) {
     match msg {
         WorkerMsg::Refresh(next) => {
             *spec = Some(next);
-            false
+            (false, None)
         }
+        WorkerMsg::Tick => (false, None),
         WorkerMsg::Mutate(cmd) => {
+            match &cmd {
+                Command::BackupDatabase(path) => {
+                    let err = client.backup_database(path).await;
+                    return (
+                        false,
+                        Some(if err.is_empty() { Ok(()) } else { Err(err) }),
+                    );
+                }
+                Command::ExportCsv(path, from, to) => {
+                    let err = client.export_csv(*from, *to, path).await;
+                    return (
+                        false,
+                        Some(if err.is_empty() { Ok(()) } else { Err(err) }),
+                    );
+                }
+                Command::RestoreDatabase(path, confirmed) => {
+                    let err = client.restore_database(path, *confirmed).await;
+                    let result = if err.is_empty() { Ok(()) } else { Err(err) };
+                    if result.is_ok() {
+                        cache.invalidate_settings();
+                        cache.invalidate_data();
+                    }
+                    return (false, Some(result));
+                }
+                Command::PruneLogs => {
+                    client.prune_logs(now_secs()).await;
+                    cache.invalidate_settings();
+                    cache.invalidate_data();
+                    return (false, Some(Ok(())));
+                }
+                _ => {}
+            }
             let login_changed = matches!(&cmd, Command::SetLoginItem(_));
             cmd.apply(client).await;
             cache.invalidate_settings();
             cache.invalidate_data();
-            login_changed
+            (login_changed, None)
         }
-        WorkerMsg::Tick => false,
     }
 }
 
@@ -1359,6 +1460,15 @@ pub fn demo_snapshot(lang_en: bool, view: View, period: Period, group: GroupBy) 
         insights: Some(insights),
         focus_until: 0,
         focus_minutes: DEFAULT_FOCUS_MINUTES,
+        storage_error: None,
+        maintenance_error: None,
+        week_start,
+        review_note: if lang_en {
+            "Balanced week — more reading, less evening scrolling.".into()
+        } else {
+            "أسبوع متوازن — قراءة أكثر وتصفح مسائي أقل.".into()
+        },
+        retention_months: 0,
     }
 }
 
@@ -1858,6 +1968,33 @@ mod tests {
         let ar = due_limit_notifications(&warnings, Lang::Ar, &mut HashMap::new(), now);
         assert!(ar[0].1.contains("اقتربت") && ar[0].1.contains("وسائط"));
         assert!(due_limit_notifications(&warnings, Lang::En, &mut last_warned, now + 60_000).is_empty());
+    }
+
+    #[tokio::test]
+    async fn review_note_retention_and_storage_error_populate_snapshot() {
+        let path = std::env::temp_dir().join(format!("rasid-rune-phase3-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let db = Arc::new(Db::open(&path));
+        let week_start = dates::start_of_day(dates::days_of_week(0)[0]);
+        db.set_setting(&format!("review_note:{week_start}"), "weekly note");
+        db.set_setting("retention_months", "6");
+        let client = DataClient::local(db);
+        let spec = QuerySpec {
+            period: Period::Day,
+            selected_day: 0,
+            week_offset: 0,
+            group: GroupBy::Category,
+            query: String::new(),
+            settings_open: true,
+            analysis_open: false,
+            insights_open: true,
+        };
+        let snap = fetch_snapshot(&client, &spec, &mut HeavyCache::default()).await;
+        assert_eq!(snap.week_start, week_start);
+        assert_eq!(snap.review_note, "weekly note");
+        assert_eq!(snap.retention_months, 6);
+        assert!(snap.storage_error.is_none());
+        let _ = std::fs::remove_file(&path);
     }
 
     #[tokio::test]

@@ -239,6 +239,42 @@ fn limit_streak_cards(s: &crate::State, p: Palette, lang: Lang) -> El {
     col_streaks.child(cards)
 }
 
+
+fn review_note_card(s: &crate::State, p: Palette, lang: Lang) -> El {
+    col()
+        .key("insights-review")
+        .w_full()
+        .padding(16.0)
+        .radius(14.0)
+        .gap(10.0)
+        .fill(p.surface_soft.alpha(0.55))
+        .border(1.0, p.border)
+        .child(
+            text(t(lang, "insights.review"))
+                .font(common::style(14.0, 800.0))
+                .color(p.ink),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    common::field(&s.review_note_edit, p, 40.0)
+                        .key("review-note")
+                        .label(t(lang, "insights.review"))
+                        .placeholder(t(lang, "insights.reviewPlaceholder"), p.ink_muted)
+                        .on_edit(|s: &mut crate::State| &mut s.review_note_edit)
+                        .grow(1.0)
+                        .min_w(220.0),
+                )
+                .child(
+                    common::primary_button("review-save", &t(lang, "insights.reviewSave"), p)
+                        .on_press(|s: &mut crate::State| s.save_review_note()),
+                ),
+        )
+}
+
 pub fn page(s: &crate::State, p: Palette, lang: Lang) -> El {
     let Some(ins) = s.snapshot.insights.as_ref() else {
         return col()
@@ -272,7 +308,8 @@ pub fn page(s: &crate::State, p: Palette, lang: Lang) -> El {
                             .color(p.ink_muted),
                     )
                     .child(goal_cards(s, p, lang))
-                    .child(limit_streak_cards(s, p, lang)),
+                    .child(limit_streak_cards(s, p, lang))
+                    .child(review_note_card(s, p, lang)),
             );
     }
 
@@ -424,6 +461,7 @@ pub fn page(s: &crate::State, p: Palette, lang: Lang) -> El {
                 .child(hero)
                 .child(grid)
                 .child(goal_cards(s, p, lang))
-                .child(limit_streak_cards(s, p, lang)),
+                .child(limit_streak_cards(s, p, lang))
+                .child(review_note_card(s, p, lang)),
         )
 }

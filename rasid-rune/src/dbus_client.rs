@@ -91,6 +91,11 @@ impl From<(i64, String, String, i64, i64, i64)> for CategoryInfo {
 )]
 trait RasidBus {
     async fn ping(&self) -> zbus::Result<bool>;
+    async fn get_storage_error(&self) -> zbus::Result<String>;
+    async fn backup_database(&self, to_path: &str) -> zbus::Result<String>;
+    async fn export_csv(&self, from: i64, to: i64, path: &str) -> zbus::Result<String>;
+    async fn restore_database(&self, from_path: &str, confirmed: bool) -> zbus::Result<String>;
+    async fn prune_logs(&self, now: i64) -> zbus::Result<u32>;
     async fn get_status(&self) -> zbus::Result<(bool, i64, String, String)>;
     async fn get_timeline(&self, from: i64, to: i64) -> zbus::Result<Vec<Row>>;
     async fn search(&self, query: &str) -> zbus::Result<Vec<Row>>;
@@ -350,6 +355,37 @@ impl DataClient {
 
     pub async fn ping(&self) -> bool {
         call!(self, ping(), |_: &Db| true)
+    }
+
+    pub async fn get_storage_error(&self) -> String {
+        call!(self, get_storage_error(), |db: &Db| db
+            .storage_error()
+            .unwrap_or_default())
+    }
+
+    pub async fn backup_database(&self, to: &str) -> String {
+        call!(self, backup_database(to), |db: &Db| db
+            .backup_to(to)
+            .err()
+            .unwrap_or_default())
+    }
+
+    pub async fn export_csv(&self, from: i64, to: i64, path: &str) -> String {
+        call!(self, export_csv(from, to, path), |db: &Db| db
+            .export_csv(from, to, path)
+            .err()
+            .unwrap_or_default())
+    }
+
+    pub async fn restore_database(&self, from: &str, confirmed: bool) -> String {
+        call!(self, restore_database(from, confirmed), |db: &Db| db
+            .restore_from(from, confirmed)
+            .err()
+            .unwrap_or_default())
+    }
+
+    pub async fn prune_logs(&self, now: i64) -> u32 {
+        call!(self, prune_logs(now), |db: &Db| db.prune_logs(now) as u32)
     }
 
     pub async fn get_status(&self) -> (bool, i64, String, String) {
@@ -759,6 +795,8 @@ mod tests {
         c.remove_limit("firefox").await;
         assert!(!c.get_limits().await.iter().any(|(t, _, _)| t == "firefox"));
         assert!(!c.get_limit_schedules().await.iter().any(|(t, ..)| t == "firefox"));
+        assert_eq!(c.get_storage_error().await, "");
+        assert_eq!(c.prune_logs(1000).await, 0);
     }
 
     #[tokio::test]

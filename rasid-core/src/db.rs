@@ -1,4 +1,6 @@
-use std::path::Path;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 use std::sync::Mutex;
 use rusqlite::{Connection, params};
 use serde::Serialize;
@@ -47,7 +49,11 @@ pub struct LogEvent<'a> {
     pub title: &'a str,
 }
 
-pub struct Db { conn: Mutex<Connection> }
+pub struct Db {
+    conn: Mutex<Connection>,
+    path: PathBuf,
+    storage_error: Option<String>,
+}
 
 const NEW_COLUMNS: &[(&str, &str)] = &[
     ("friendly_name", "TEXT DEFAULT ''"),
@@ -100,14 +106,56 @@ impl Db {
         Self::open(&path)
     }
 
+    /// Open and validate a database, returning a readable error instead of panicking.
+    pub fn try_open(path: impl AsRef<Path>) -> Result<Self, String> {
+        let path = path.as_ref();
+        let conn = Connection::open(path)
+            .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+        harden_file_permissions(path);
+        conn.execute_batch("PRAGMA foreign_keys = ON;")
+            .map_err(|e| format!("cannot enable foreign keys: {e}"))?;
+        let check: String = conn
+            .query_row("PRAGMA quick_check", [], |r| r.get(0))
+            .map_err(|e| format!("integrity check failed: {e}"))?;
+        if check != "ok" {
+            return Err(format!("integrity check failed: {check}"));
+        }
+        let db = Db {
+            conn: Mutex::new(conn),
+            path: path.to_path_buf(),
+            storage_error: None,
+        };
+        db.migrate();
+        Ok(db)
+    }
+
+    /// Open the database; on corruption/read failure keep the UI alive with an
+    /// empty in-memory store and surface `storage_error()` as a banner.
     pub fn open(path: impl AsRef<Path>) -> Self {
         let path = path.as_ref();
-        let conn = Connection::open(path).expect("db open");
-        harden_file_permissions(path);
-        conn.execute_batch("PRAGMA foreign_keys = ON;").expect("enable foreign keys");
-        let db = Db { conn: Mutex::new(conn) };
+        match Self::try_open(path) {
+            Ok(db) => db,
+            Err(err) => {
+                eprintln!("rasid-db: failed to open {}: {err}", path.display());
+                Self::degraded(path, err)
+            }
+        }
+    }
+
+    fn degraded(path: &Path, err: String) -> Self {
+        let conn = Connection::open_in_memory().expect("in-memory db");
+        conn.execute_batch("PRAGMA foreign_keys = ON;").ok();
+        let db = Db {
+            conn: Mutex::new(conn),
+            path: path.to_path_buf(),
+            storage_error: Some(err),
+        };
         db.migrate();
         db
+    }
+
+    pub fn storage_error(&self) -> Option<String> {
+        self.storage_error.clone()
     }
 
     fn migrate(&self) {
@@ -495,6 +543,290 @@ impl Db {
 
     pub fn remove_goal(&self, target: &str) {
         self.conn.lock().unwrap().execute("DELETE FROM goals WHERE target=?1", params![target]).ok();
+    }
+
+    fn ensure_healthy(&self) -> Result<(), String> {
+        if let Some(err) = &self.storage_error {
+            Err(format!("database is unreadable: {err}"))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Snapshot the live database to `to` using SQLite `VACUUM INTO`.
+    pub fn backup_to(&self, to: &str) -> Result<(), String> {
+        self.ensure_healthy()?;
+        let to = to.trim();
+        if to.is_empty() {
+            return Err("backup path is empty".into());
+        }
+        let target = Path::new(to);
+        if target.exists() {
+            return Err(format!("backup destination already exists: {to}"));
+        }
+        if let Some(parent) = target.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("cannot create backup folder: {e}"))?;
+            }
+        }
+        let escaped = to.replace('\'', "''");
+        {
+            let conn = self.conn.lock().unwrap();
+            conn.execute_batch(&format!("VACUUM INTO '{escaped}'"))
+                .map_err(|e| format!("backup failed: {e}"))?;
+        }
+        harden_file_permissions(target);
+        let check = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+            | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let verified = rusqlite::Connection::open_with_flags(target, check)
+            .ok()
+            .and_then(|c| c.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0)).ok())
+            .map(|v| v == "ok")
+            .unwrap_or(false);
+        if !verified {
+            let _ = std::fs::remove_file(target);
+            return Err("backup verification failed".into());
+        }
+        Ok(())
+    }
+
+    fn csv_field(value: &str) -> String {
+        if value.contains([',', '"', '\n', '\r']) {
+            format!("\"{}\"", value.replace('"', "\"\""))
+        } else {
+            value.to_string()
+        }
+    }
+
+    /// Export activity rows in `[from, to]` plus weekly review notes to CSV.
+    pub fn export_csv(&self, from: i64, to: i64, path: &str) -> Result<usize, String> {
+        self.ensure_healthy()?;
+        let path = path.trim();
+        if path.is_empty() {
+            return Err("export path is empty".into());
+        }
+        let target = Path::new(path);
+        if let Some(parent) = target.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("cannot create export folder: {e}"))?;
+            }
+        }
+        let entries = self.get_timeline(from, to);
+        let notes: Vec<(i64, String)> = {
+            let conn = self.conn.lock().unwrap();
+            let mut stmt = conn
+                .prepare("SELECT key, value FROM settings WHERE key LIKE 'review_note:%' ORDER BY key")
+                .map_err(|e| format!("cannot read review notes: {e}"))?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                .map_err(|e| format!("cannot read review notes: {e}"))?;
+            rows.filter_map(|r| r.ok())
+                .filter_map(|(k, v)| {
+                    let week: i64 = k.strip_prefix("review_note:")?.parse().ok()?;
+                    (week >= from && week <= to).then_some((week, v))
+                })
+                .collect()
+        };
+        let mut file = std::fs::File::create(target)
+            .map_err(|e| format!("cannot write export: {e}"))?;
+        writeln!(
+            file,
+            "id,event_type,app_name,window_title,start_time,end_time,duration,friendly_name,site,site_friendly,category,series,episode,detail"
+        )
+        .map_err(|e| format!("export write failed: {e}"))?;
+        let mut count = 0usize;
+        let mut write_row = |fields: &[String]| -> Result<(), String> {
+            let line = fields.iter().map(|f| Self::csv_field(f)).collect::<Vec<_>>().join(",");
+            writeln!(file, "{line}").map_err(|e| format!("export write failed: {e}"))
+        };
+        // Chronological order is easier to read in spreadsheets.
+        let mut entries = entries;
+        entries.sort_by(|a, b| a.start_time.cmp(&b.start_time).then_with(|| a.id.cmp(&b.id)));
+        for e in entries {
+            write_row(&[
+                e.id.to_string(),
+                e.event_type,
+                e.app_name,
+                e.window_title,
+                e.start_time.to_string(),
+                e.end_time.map(|v| v.to_string()).unwrap_or_default(),
+                e.duration.map(|v| v.to_string()).unwrap_or_default(),
+                e.friendly_name,
+                e.site,
+                e.site_friendly,
+                e.category,
+                e.series,
+                e.episode,
+                e.detail,
+            ])?;
+            count += 1;
+        }
+        for (week, note) in notes {
+            write_row(&[
+                "0".into(),
+                "review_note".into(),
+                String::new(),
+                String::new(),
+                week.to_string(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                note,
+            ])?;
+            count += 1;
+        }
+        harden_file_permissions(target);
+        Ok(count)
+    }
+
+    /// Restore from a validated SQLite backup; creates a sidecar backup of the
+    /// current database first and refuses destructive overwrite without `confirmed`.
+    pub fn restore_from(&self, from: &str, confirmed: bool) -> Result<String, String> {
+        self.ensure_healthy()?;
+        if !confirmed {
+            return Err("restore requires explicit confirmation".into());
+        }
+        let from = from.trim();
+        if from.is_empty() {
+            return Err("restore path is empty".into());
+        }
+        if from == self.path.to_string_lossy() {
+            return Err("restore source is the live database".into());
+        }
+        let source = Path::new(from);
+        if !source.is_file() {
+            return Err(format!("restore file not found: {from}"));
+        }
+        let check_flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+            | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let check_conn = rusqlite::Connection::open_with_flags(source, check_flags)
+            .map_err(|e| format!("cannot open restore file: {e}"))?;
+        let integrity: String = check_conn
+            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+            .map_err(|e| format!("restore integrity check failed: {e}"))?;
+        if integrity != "ok" {
+            return Err(format!("restore integrity check failed: {integrity}"));
+        }
+        let required_tables = [
+            "activity_logs", "name_overrides", "limits", "goals", "settings",
+            "custom_categories", "categories", "category_members", "ignored",
+            "site_overrides", "series_overrides", "archived",
+        ];
+        for table in required_tables {
+            let exists: i64 = check_conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                    params![table],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            if exists == 0 {
+                return Err(format!("restore file is missing table: {table}"));
+            }
+        }
+        drop(check_conn);
+
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let sidecar = format!("{}.pre-restore-{now_ms}.bak", self.path.display());
+        let sidecar_escaped = sidecar.replace('\'', "''");
+        {
+            let conn = self.conn.lock().unwrap();
+            conn.execute_batch(&format!("VACUUM INTO '{sidecar_escaped}'"))
+                .map_err(|e| format!("sidecar backup failed: {e}"))?;
+        }
+        harden_file_permissions(Path::new(&sidecar));
+
+        let conn = self.conn.lock().unwrap();
+        conn.execute("ATTACH DATABASE ?1 AS restore_src", params![from])
+            .map_err(|e| format!("cannot attach restore file: {e}"))?;
+        let copy_sql = "PRAGMA foreign_keys = OFF;
+            BEGIN IMMEDIATE;
+            DELETE FROM category_members;
+            DELETE FROM categories;
+            DELETE FROM activity_logs;
+            DELETE FROM name_overrides;
+            DELETE FROM limits;
+            DELETE FROM goals;
+            DELETE FROM settings;
+            DELETE FROM custom_categories;
+            DELETE FROM ignored;
+            DELETE FROM site_overrides;
+            DELETE FROM series_overrides;
+            DELETE FROM archived;
+            INSERT INTO activity_logs(id,event_type,app_name,window_title,start_time,end_time,duration,friendly_name,site,site_friendly,category,series,episode,detail,media_kind)
+                SELECT id,event_type,app_name,window_title,start_time,end_time,duration,friendly_name,site,site_friendly,category,series,episode,detail,media_kind FROM restore_src.activity_logs;
+            INSERT INTO name_overrides(app_id,friendly) SELECT app_id,friendly FROM restore_src.name_overrides;
+            INSERT INTO limits(target,kind,daily_minutes,start_minute,end_minute,days_mask,snooze_until)
+                SELECT target,kind,daily_minutes,start_minute,end_minute,days_mask,snooze_until FROM restore_src.limits;
+            INSERT INTO goals(target,kind,weekly_minutes,direction)
+                SELECT target,kind,weekly_minutes,direction FROM restore_src.goals;
+            INSERT INTO settings(key,value) SELECT key,value FROM restore_src.settings;
+            INSERT INTO custom_categories(id,kind,target,display_name)
+                SELECT id,kind,target,display_name FROM restore_src.custom_categories;
+            INSERT INTO categories(id,name,slug,color,is_builtin,is_deletable,sort)
+                SELECT id,name,slug,color,is_builtin,is_deletable,sort FROM restore_src.categories;
+            INSERT INTO category_members(id,category_id,kind,target)
+                SELECT id,category_id,kind,target FROM restore_src.category_members;
+            INSERT INTO ignored(kind,target) SELECT kind,target FROM restore_src.ignored;
+            INSERT INTO site_overrides(site,friendly) SELECT site,friendly FROM restore_src.site_overrides;
+            INSERT INTO series_overrides(pattern,name) SELECT pattern,name FROM restore_src.series_overrides;
+            INSERT INTO archived(kind,target) SELECT kind,target FROM restore_src.archived;
+            COMMIT;
+            PRAGMA foreign_keys = ON;";
+        if let Err(err) = conn.execute_batch(copy_sql) {
+            conn.execute_batch("ROLLBACK; PRAGMA foreign_keys = ON;").ok();
+            conn.execute("DETACH DATABASE restore_src", []).ok();
+            let _ = std::fs::remove_file(&sidecar);
+            return Err(format!("restore failed: {err}"));
+        }
+        conn.execute("DETACH DATABASE restore_src", [])
+            .map_err(|e| format!("restore detach failed: {e}"))?;
+        drop(conn);
+        harden_file_permissions(&self.path);
+        Ok(sidecar)
+    }
+
+    pub fn retention_months(&self) -> i64 {
+        match self.get_setting("retention_months").and_then(|v| v.parse::<i64>().ok()) {
+            Some(m) if matches!(m, 3 | 6 | 12) => m,
+            _ => 0,
+        }
+    }
+
+    pub fn set_retention_months(&self, months: i64) {
+        let value = if matches!(months, 3 | 6 | 12) { months } else { 0 };
+        self.set_setting("retention_months", &value.to_string());
+    }
+
+    /// Delete raw activity rows older than the configured retention window and
+    /// vacuum the database; user-triggered, default (0) keeps everything.
+    pub fn prune_logs(&self, now: i64) -> usize {
+        if self.ensure_healthy().is_err() {
+            return 0;
+        }
+        let months = self.retention_months();
+        if months == 0 {
+            return 0;
+        }
+        let cutoff = now - months * 30 * 86_400;
+        let conn = self.conn.lock().unwrap();
+        let deleted = conn
+            .execute("DELETE FROM activity_logs WHERE start_time < ?1", params![cutoff])
+            .unwrap_or(0);
+        if let Err(err) = conn.execute_batch("VACUUM") {
+            eprintln!("rasid-db: vacuum after prune failed: {err}");
+        }
+        deleted
     }
 
     pub fn get_name_overrides(&self) -> Vec<(String, String)> {
@@ -2092,5 +2424,113 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM category_members WHERE category_id=?1", params![id], |r| r.get(0))
             .unwrap();
         assert_eq!(count, 0);
+    }
+
+    fn test_event<'a>(app: &'a str, title: &'a str) -> LogEvent<'a> {
+        LogEvent {
+            event_type: "app",
+            category: "productivity",
+            media_kind: "",
+            friendly: "App",
+            site: "",
+            site_friendly: "",
+            series: "",
+            episode: "",
+            app,
+            title,
+        }
+    }
+
+    #[test]
+    fn backup_export_restore_validates_and_keeps_sidecar() {
+        let suffix = format!("{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos());
+        let base = std::env::temp_dir();
+        let db_path = base.join(format!("rasid-backup-src-{suffix}.db"));
+        let backup_path = base.join(format!("rasid-backup-{suffix}.db"));
+        let export_path = base.join(format!("rasid-export-{suffix}.csv"));
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_file(&backup_path);
+        let _ = std::fs::remove_file(&export_path);
+        let db = Db::open(&db_path);
+        db.insert_log(&test_event("firefox", "hello, \"world\""), 10_000);
+        db.close_log(1, 10_600);
+        db.insert_log(&test_event("oldapp", "old"), 100);
+        db.close_log(2, 200);
+        db.set_setting("review_note:15000", "inside note");
+        db.set_setting("review_note:50000", "outside note");
+
+        let exp = db.export_csv(9_000, 20_000, export_path.to_str().unwrap()).unwrap();
+        assert_eq!(exp, 2);
+        let csv = std::fs::read_to_string(&export_path).unwrap();
+        assert!(csv.starts_with("id,event_type,app_name"));
+        assert!(csv.contains("firefox"));
+        assert!(csv.contains("\"hello, \"\"world\"\"\""));
+        assert!(csv.contains("review_note") && csv.contains("inside note"));
+        assert!(!csv.contains("oldapp"));
+        assert!(!csv.contains("outside note"));
+
+        db.backup_to(backup_path.to_str().unwrap()).unwrap();
+        assert!(backup_path.is_file());
+        assert!(db.backup_to(backup_path.to_str().unwrap()).is_err(), "no silent overwrite");
+
+        let other_path = base.join(format!("rasid-restore-target-{suffix}.db"));
+        let _ = std::fs::remove_file(&other_path);
+        {
+            let target = Db::open(&other_path);
+            target.insert_log(&test_event("other", "keep"), 9_000);
+            target.close_log(1, 9_100);
+            assert!(target.restore_from(backup_path.to_str().unwrap(), false).is_err());
+            assert_eq!(target.get_timeline(0, 10_000)[0].app_name, "other");
+            let sidecar = target.restore_from(backup_path.to_str().unwrap(), true).unwrap();
+            assert!(Path::new(&sidecar).is_file());
+            let rows = target.get_timeline(5_000, 20_000);
+            assert!(rows.iter().any(|r| r.app_name == "firefox"));
+            assert!(!rows.iter().any(|r| r.app_name == "other"));
+            assert_eq!(target.get_setting("review_note:15000").as_deref(), Some("inside note"));
+            let _ = std::fs::remove_file(&sidecar);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&backup_path).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(std::fs::metadata(&other_path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        for path in [db_path, backup_path, export_path, other_path] {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    #[test]
+    fn retention_prunes_only_when_enabled() {
+        let db = tmp_db("retention");
+        let now = 10_000_000i64;
+        db.insert_log(&test_event("old", "old"), now - 100 * 86_400);
+        db.close_log(1, now - 100 * 86_400 + 10);
+        db.insert_log(&test_event("new", "new"), now - 10 * 86_400);
+        db.close_log(2, now - 10 * 86_400 + 10);
+        assert_eq!(db.retention_months(), 0);
+        assert_eq!(db.prune_logs(now), 0);
+        assert_eq!(db.get_timeline(0, now).len(), 2);
+        db.set_retention_months(6);
+        assert_eq!(db.retention_months(), 6);
+        assert_eq!(db.prune_logs(now), 0, "6 months keeps 100-day row");
+        db.set_retention_months(3);
+        assert_eq!(db.prune_logs(now), 1);
+        let rows = db.get_timeline(0, now);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].app_name, "new");
+    }
+
+    #[test]
+    fn corrupt_database_degrades_with_clear_error() {
+        let path = std::env::temp_dir().join(format!("rasid-corrupt-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        std::fs::write(&path, b"this is definitely not a sqlite database").unwrap();
+        assert!(Db::try_open(&path).is_err());
+        let db = Db::open(&path);
+        assert!(db.storage_error().is_some());
+        assert!(db.get_timeline(0, i64::MAX).is_empty());
+        assert!(db.backup_to("/tmp/never-should-be-created.db").is_err());
+        let _ = std::fs::remove_file(&path);
     }
 }

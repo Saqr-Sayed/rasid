@@ -19,7 +19,8 @@ Everything stays in a single SQLite file on your computer. No account, no cloud,
 
 - A daily, weekly, and monthly overview with averages and a week-by-week rhythm chart.
 - Weekly **Insights**: total time vs last week, top app/site/category, peak hour, longest block, app switches, night usage, goal progress, and consecutive-day limit streaks.
-- **Weekly goals** for apps, sites, or categories with at-most/at-least targets shown as progress cards in Insights.
+- **Weekly goals** for apps, sites, or categories with at-most/at-least targets shown as progress cards in Insights, plus editable weekly review notes exported with your CSV report.
+- **Data ownership**: one-click SQLite backup, range-limited CSV export, two-step confirmed restore from a validated backup (always saving a sidecar backup first), optional 3/6/12-month log retention with manual pruning, and a clear startup banner if the database is unreadable.
 - **Focus sessions** from the toolbar with 25/45/60-minute lengths and a completion notification.
 - An activity timeline that you can filter by period and search.
 - Reports by category, app, site, and series/episode, plus a series tree for shows and films.

@@ -125,6 +125,14 @@ pub struct State {
     pub goal_minutes: TextEdit,
     pub goal_kind: String,
     pub goal_direction: String,
+    pub review_note_edit: TextEdit,
+    pub review_note_loaded: String,
+    pub backup_path: TextEdit,
+    pub export_path: TextEdit,
+    pub export_from: TextEdit,
+    pub export_to: TextEdit,
+    pub restore_path: TextEdit,
+    pub restore_confirming: bool,
     // Analysis content tree state.
     pub collapsed_series: HashSet<String>,
     pub editing_series: Option<String>,
@@ -167,6 +175,14 @@ impl Default for State {
             goal_minutes: TextEdit::default(),
             goal_kind: "category".into(),
             goal_direction: "max".into(),
+            review_note_edit: TextEdit::default(),
+            review_note_loaded: String::new(),
+            backup_path: TextEdit::default(),
+            export_path: TextEdit::default(),
+            export_from: TextEdit::default(),
+            export_to: TextEdit::default(),
+            restore_path: TextEdit::default(),
+            restore_confirming: false,
             collapsed_series: HashSet::new(),
             editing_series: None,
             series_edit: TextEdit::default(),
@@ -209,6 +225,10 @@ impl State {
         let changed = self.loading || !self.snapshot.same_visible_data(&snap);
         self.lang_setting = snap.lang_setting.clone();
         self.theme_setting = snap.theme_setting.clone();
+        if snap.review_note != self.review_note_loaded {
+            self.review_note_loaded = snap.review_note.clone();
+            self.review_note_edit.replace_text(&snap.review_note);
+        }
         self.snapshot = snap;
         self.loading = false;
         changed
@@ -441,6 +461,73 @@ impl State {
         self.refresh();
     }
 
+    pub fn save_review_note(&mut self) {
+        let note = self.review_note_edit.text.clone();
+        self.review_note_loaded = note.clone();
+        self.snapshot.review_note = note.clone();
+        self.mutate(Command::SetReviewNote(self.snapshot.week_start, note));
+    }
+
+    pub fn backup_database(&mut self) {
+        let path = self.backup_path.text.trim().to_string();
+        if !path.is_empty() {
+            self.mutate(Command::BackupDatabase(path));
+        }
+    }
+
+    pub fn export_csv(&mut self) {
+        let path = self.export_path.text.trim().to_string();
+        if path.is_empty() {
+            return;
+        }
+        let week = if self.snapshot.week_start > 0 {
+            self.snapshot.week_start
+        } else {
+            dates::start_of_day(now_secs())
+        };
+        let from = dates::parse_date_bound(&self.export_from.text, false).unwrap_or(week);
+        let to = dates::parse_date_bound(&self.export_to.text, true).unwrap_or_else(|| {
+            let days = dates::days_of_week(0);
+            dates::day_range(days[6]).1
+        });
+        if to < from {
+            return;
+        }
+        self.mutate(Command::ExportCsv(path, from, to));
+    }
+
+    pub fn prepare_restore(&mut self) {
+        if !self.restore_path.text.trim().is_empty() {
+            self.restore_confirming = true;
+        }
+    }
+
+    pub fn cancel_restore(&mut self) {
+        self.restore_confirming = false;
+    }
+
+    pub fn confirm_restore(&mut self) {
+        if !self.restore_confirming {
+            return;
+        }
+        self.restore_confirming = false;
+        let path = self.restore_path.text.trim().to_string();
+        if !path.is_empty() {
+            self.mutate(Command::RestoreDatabase(path, true));
+            self.refresh();
+        }
+    }
+
+    pub fn set_retention(&mut self, months: i64) {
+        let value = if matches!(months, 3 | 6 | 12) { months } else { 0 };
+        self.snapshot.retention_months = value;
+        self.mutate(Command::SetRetention(value));
+    }
+
+    pub fn prune_logs(&mut self) {
+        self.mutate(Command::PruneLogs);
+    }
+
     pub fn category_custom_color(&self, category: &str, dark: bool) -> rune::Color {
         let color = self
             .snapshot
@@ -531,6 +618,8 @@ fn seed_scene(s: &mut State, view: View, period: Period, group: GroupBy, en: boo
     s.dismissed_banners.clear();
     s.editing_series = None;
     s.archived_open = false;
+    s.review_note_edit.replace_text(&s.snapshot.review_note);
+    s.review_note_loaded = s.snapshot.review_note.clone();
 }
 
 fn scene_overview(s: &mut State) {
@@ -693,6 +782,9 @@ mod tests {
             "goal-card-category:media",
             "goal-card-app:code",
             "streak-site:youtube.com",
+            "insights-review",
+            "review-note",
+            "review-save",
         ] {
             assert!(rt.find(key).is_some(), "missing insights key {key}");
         }
@@ -955,13 +1047,19 @@ mod tests {
         assert!(rt.find("cat-limit-input-1").is_some());
         assert!(rt.find("cat-limit-save-1").is_some());
         assert!(rt.find("cat-limit-clear-1").is_some());
+        rt.update(|_, tx| tx.scroll_key_to("cat-members-1", 0.0));
+        rt.frame(1.0 / 60.0);
         click(&mut rt, "cat-members-1");
         assert_eq!(rt.state.open_members, Some(1));
         assert!(rt.duplicate_keys().is_empty());
+        rt.update(|_, tx| tx.scroll_key_to("settings-startup", 0.0));
+        rt.frame(1.0 / 60.0);
         click(&mut rt, "settings-startup");
         assert!(rt.state.snapshot.login_item_enabled);
         click(&mut rt, "settings-startup");
         assert!(!rt.state.snapshot.login_item_enabled);
+        rt.update(|_, tx| tx.scroll_key_to("lang-en", 0.0));
+        rt.frame(1.0 / 60.0);
         click(&mut rt, "lang-en");
         assert_eq!(rt.state.lang_setting, "en");
         assert_eq!(rt.state.lang(), Lang::En);
@@ -1041,6 +1139,71 @@ mod tests {
         assert!(rt.state.active_banners(Lang::Ar).is_empty());
         click(&mut rt, "banner-snooze-warn:app:steam");
         assert!(rt.state.active_warnings(Lang::Ar).is_empty());
+    }
+
+    #[test]
+    fn settings_data_section_restore_confirmation_and_retention_work() {
+        let mut state = State::default();
+        scene_settings(&mut state);
+        state.restore_path.replace_text("/tmp/rasid-restore.db");
+        let mut rt = Runtime::new(state, ui::view, (1400.0, 900.0), Env { system_dark: false, scale: 1.0 });
+        rt.frame(0.0);
+        for key in [
+            "settings-data",
+            "data-backup-path",
+            "data-backup",
+            "data-export-path",
+            "data-export-from",
+            "data-export-to",
+            "data-export",
+            "data-restore-path",
+            "data-restore",
+            "retention-0",
+            "retention-3",
+            "retention-prune",
+        ] {
+            assert!(rt.find(key).is_some(), "missing data settings key {key}");
+        }
+        assert!(rt.duplicate_keys().is_empty());
+        rt.update(|_, tx| tx.scroll_key_to("data-restore", 0.0));
+        rt.frame(1.0 / 60.0);
+        click(&mut rt, "data-restore");
+        assert!(rt.state.restore_confirming);
+        assert!(rt.find("data-restore-confirm").is_some());
+        assert!(rt.find("data-restore-warning").is_some());
+        click(&mut rt, "data-restore-cancel");
+        assert!(!rt.state.restore_confirming);
+        click(&mut rt, "data-restore");
+        click(&mut rt, "data-restore-confirm");
+        assert!(!rt.state.restore_confirming);
+        assert_eq!(rt.state.snapshot.retention_months, 0);
+        rt.update(|_, tx| tx.scroll_key_to("retention-3", 0.0));
+        rt.frame(1.0 / 60.0);
+        click(&mut rt, "retention-3");
+        assert_eq!(rt.state.snapshot.retention_months, 3);
+        assert!(rt.duplicate_keys().is_empty());
+    }
+
+    #[test]
+    fn storage_error_banner_and_review_note_save_work() {
+        let mut state = State::default();
+        scene_overview(&mut state);
+        state.snapshot.storage_error = Some("disk I/O error".into());
+        let mut rt = Runtime::new(state, ui::view, (1400.0, 900.0), Env { system_dark: false, scale: 1.0 });
+        rt.frame(0.0);
+        assert!(rt.find("storage-error-banner").is_some());
+        assert!(rt.duplicate_keys().is_empty());
+
+        let mut state = State::default();
+        scene_insights(&mut state);
+        state.review_note_edit.replace_text("new weekly note");
+        let mut rt = Runtime::new(state, ui::view, (1400.0, 900.0), Env { system_dark: false, scale: 1.0 });
+        rt.frame(0.0);
+        rt.update(|_, tx| tx.scroll_key_to("review-save", 0.0));
+        rt.frame(1.0 / 60.0);
+        click(&mut rt, "review-save");
+        assert_eq!(rt.state.snapshot.review_note, "new weekly note");
+        assert_eq!(rt.state.review_note_loaded, "new weekly note");
     }
 }
 

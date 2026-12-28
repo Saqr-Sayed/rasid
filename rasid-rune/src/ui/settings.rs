@@ -1234,6 +1234,168 @@ fn lists_section(s: &State, p: Palette, lang: Lang) -> El {
     section("settings-lists", p, t(lang, "settings.section.lists"), children)
 }
 
+
+fn data_section(s: &State, p: Palette, lang: Lang) -> El {
+    let mut children = vec![];
+    let backup_row = row()
+        .key("data-backup-row")
+        .w_full()
+        .flex_wrap()
+        .center_y()
+        .gap(8.0)
+        .child(
+            common::field(&s.backup_path, p, 34.0)
+                .key("data-backup-path")
+                .label(t(lang, "settings.data.backupPlaceholder"))
+                .placeholder(t(lang, "settings.data.backupPlaceholder"), p.ink_muted)
+                .on_edit(|s: &mut State| &mut s.backup_path)
+                .grow(1.0)
+                .min_w(220.0),
+        )
+        .child(
+            common::primary_button("data-backup", &t(lang, "settings.data.backup"), p)
+                .on_press(|s: &mut State| s.backup_database()),
+        );
+    children.push(backup_row);
+
+    let export_row = row()
+        .key("data-export-row")
+        .w_full()
+        .flex_wrap()
+        .center_y()
+        .gap(8.0)
+        .child(
+            common::field(&s.export_path, p, 34.0)
+                .key("data-export-path")
+                .label(t(lang, "settings.data.exportPlaceholder"))
+                .placeholder(t(lang, "settings.data.exportPlaceholder"), p.ink_muted)
+                .on_edit(|s: &mut State| &mut s.export_path)
+                .grow(1.0)
+                .min_w(200.0),
+        )
+        .child(
+            common::field(&s.export_from, p, 34.0)
+                .key("data-export-from")
+                .label(t(lang, "settings.data.fromPlaceholder"))
+                .placeholder(t(lang, "settings.data.fromPlaceholder"), p.ink_muted)
+                .on_edit(|s: &mut State| &mut s.export_from)
+                .w(130.0)
+                .shrink(),
+        )
+        .child(
+            common::field(&s.export_to, p, 34.0)
+                .key("data-export-to")
+                .label(t(lang, "settings.data.toPlaceholder"))
+                .placeholder(t(lang, "settings.data.toPlaceholder"), p.ink_muted)
+                .on_edit(|s: &mut State| &mut s.export_to)
+                .w(130.0)
+                .shrink(),
+        )
+        .child(
+            common::text_button("data-export", &t(lang, "settings.data.export"), p, false)
+                .on_press(|s: &mut State| s.export_csv()),
+        );
+    children.push(export_row);
+    children.push(
+        text(t(lang, "settings.data.exportHint"))
+            .key("data-export-hint")
+            .font(common::style(12.0, 500.0))
+            .color(p.ink_muted)
+            .wrap(),
+    );
+
+    let mut restore_row = row()
+        .key("data-restore-row")
+        .w_full()
+        .flex_wrap()
+        .center_y()
+        .gap(8.0)
+        .child(
+            common::field(&s.restore_path, p, 34.0)
+                .key("data-restore-path")
+                .label(t(lang, "settings.data.restorePlaceholder"))
+                .placeholder(t(lang, "settings.data.restorePlaceholder"), p.ink_muted)
+                .on_edit(|s: &mut State| &mut s.restore_path)
+                .grow(1.0)
+                .min_w(220.0),
+        );
+    if s.restore_confirming {
+        restore_row = restore_row
+            .child(
+                common::text_button(
+                    "data-restore-confirm",
+                    &t(lang, "settings.data.confirm"),
+                    p,
+                    true,
+                )
+                .on_press(|s: &mut State| s.confirm_restore()),
+            )
+            .child(
+                common::text_button("data-restore-cancel", &t(lang, "settings.data.cancel"), p, false)
+                    .on_press(|s: &mut State| s.cancel_restore()),
+            );
+    } else {
+        restore_row = restore_row.child(
+            common::text_button("data-restore", &t(lang, "settings.data.restore"), p, true)
+                .on_press(|s: &mut State| s.prepare_restore()),
+        );
+    }
+    children.push(restore_row);
+    if s.restore_confirming {
+        children.push(
+            text(t(lang, "settings.data.restoreConfirm"))
+                .key("data-restore-warning")
+                .font(common::style(12.5, 700.0))
+                .color(p.danger)
+                .wrap(),
+        );
+    }
+
+    let mut retention_row = row()
+        .key("data-retention-row")
+        .w_full()
+        .flex_wrap()
+        .center_y()
+        .gap(8.0)
+        .child(
+            text(t(lang, "settings.data.retention"))
+                .font(common::style(13.0, 700.0))
+                .color(p.ink_muted),
+        );
+    for months in [3i64, 6, 12, 0] {
+        let label = if months == 0 {
+            t(lang, "settings.data.retention.forever")
+        } else {
+            tf(lang, "settings.data.retention.months", &[("n", &months.to_string())])
+        };
+        retention_row = retention_row.child(
+            common::pill(
+                format!("retention-{months}"),
+                &label,
+                s.snapshot.retention_months == months,
+                p,
+            )
+            .on_press(move |s: &mut State| s.set_retention(months)),
+        );
+    }
+    retention_row = retention_row.child(
+        common::text_button("retention-prune", &t(lang, "settings.data.prune"), p, true)
+            .on_press(|s: &mut State| s.prune_logs()),
+    );
+    children.push(retention_row);
+
+    if let Some(detail) = &s.snapshot.maintenance_error {
+        children.push(
+            text(tf(lang, "settings.data.error", &[("detail", detail)]))
+                .key("data-maintenance-error")
+                .font(common::style(12.5, 700.0))
+                .color(p.danger)
+                .wrap(),
+        );
+    }
+    section("settings-data", p, t(lang, "settings.section.data"), children)
+}
+
 pub fn page(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
     let general_panel = {
         let lang_options = [
@@ -1368,6 +1530,7 @@ pub fn page(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
         .gap(16.0)
         .padding(4.0)
         .child(general_panel)
+        .child(data_section(s, p, lang))
         .child(goals_section(s, p, lang))
         .child(categories_section(s, p, lang, dark))
         .child(lists_section(s, p, lang));

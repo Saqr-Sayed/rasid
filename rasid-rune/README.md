@@ -14,7 +14,10 @@ category, peak hour, longest block, switches, night usage, weekly goal progress,
 limit streaks) and persistent **Focus** sessions (25/45/60 minutes, toolbar
 countdown, completion notice). Limits support weekday/time windows, an 80%
 warning, and one-hour snooze; weekly at-most/at-least goals are edited in
-Settings.
+Settings. Insights includes a weekly review note and Settings includes backup,
+range CSV export, confirmed restore with sidecar copy, retention pruning, and
+maintenance error feedback. An unreadable database shows a storage-error banner
+instead of crashing the UI.
 
 Desktop integration: over-limit desktop notifications throttled to once per 10
 minutes per limit, and a Launch at login toggle in Settings. The daemon keeps
