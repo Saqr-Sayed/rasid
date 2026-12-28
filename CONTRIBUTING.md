@@ -25,8 +25,12 @@ No Node.js or GTK/WebKit development packages are needed.
 ## Testing
 
 ```sh
+cargo clippy --workspace --all-targets
 cargo test --workspace --no-fail-fast
 ```
+
+GitHub Actions runs the same clippy and test suite on Linux (see
+`.github/workflows/ci.yml`).
 
 Headless snapshots for visual checks:
 

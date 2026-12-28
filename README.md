@@ -50,8 +50,9 @@ You need Rust 1.99.1 (pinned in `rust-toolchain.toml`), `libxkbcommon0`, `libway
 ```
 
 The script builds the release binaries, installs them and the desktop assets into
-`~/.local`, then enables `rasid.service` and the GNOME Shell extension. You can
-also build and install manually:
+`~/.local`, then enables `rasid.service` and the GNOME Shell extension. To update
+an existing git checkout, run `./scripts/update.sh` (pulls, reinstalls and restarts
+the daemon). You can also build and install manually:
 
 ```sh
 cargo build --release -p rasid-rune -p rasid-daemon

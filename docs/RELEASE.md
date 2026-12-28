@@ -31,6 +31,10 @@ Every release is tagged `v1`, `v2`, … and should ship:
 
 ### Install (user-level, no root)
 
+The supported path is `./scripts/install.sh`; for an existing checkout,
+`./scripts/update.sh` pulls, reinstalls, and restarts `rasid.service`. Manual
+steps remain:
+
 1. Copy binaries:
    ```sh
    cp target/release/rasid-rune target/release/rasid-daemon ~/.local/bin/
