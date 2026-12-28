@@ -32,6 +32,23 @@ cargo test --workspace --no-fail-fast
 GitHub Actions runs the same clippy and test suite on Linux (see
 `.github/workflows/ci.yml`).
 
+### Accessibility smoke check
+
+With GNOME 51 and Orca available, enable accessibility, launch `rasid-rune`, and
+run the AT-SPI check:
+
+```sh
+gsettings set org.gnome.desktop.interface toolkit-accessibility true
+gsettings set org.gnome.desktop.a11y.applications screen-reader-enabled true
+rasid-rune &
+python3 scripts/atspi-smoke.py
+```
+
+It verifies the RTL accessible names, `keyshortcuts`/Action bindings for
+`Ctrl+1..4`, `Ctrl+,` and `F`, and that every interactive control in all five
+views has a non-empty accessible name. Restore your accessibility settings
+afterward if you do not use Orca.
+
 Headless snapshots for visual checks:
 
 ```sh
