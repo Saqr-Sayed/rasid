@@ -66,6 +66,20 @@ pub fn month_range(ts: i64) -> (i64, i64) {
     (midnight_ts(first), midnight_ts(next) - 1)
 }
 
+/// Shift by calendar months, clamping the day to the target month's length.
+pub fn shift_month(ts: i64, months: i32) -> i64 {
+    let d = date_of(ts);
+    let total = d.year() * 12 + d.month0() as i32 + months;
+    let year = total.div_euclid(12);
+    let month = total.rem_euclid(12) as u32 + 1;
+    let last_day = (1..=31)
+        .rev()
+        .find(|day| NaiveDate::from_ymd_opt(year, month, *day).is_some())
+        .unwrap();
+    let day = d.day().min(last_day);
+    midnight_ts(NaiveDate::from_ymd_opt(year, month, day).unwrap())
+}
+
 /// Year range in seconds: `[first second of year, last second of year]`.
 pub fn year_range(ts: i64) -> (i64, i64) {
     let d = date_of(ts);
@@ -118,6 +132,19 @@ mod tests {
         let sd = Local.timestamp_opt(s, 0).unwrap();
         let ed = Local.timestamp_opt(e, 0).unwrap();
         assert_eq!((sd.day(), ed.day()), (1, 31));
+    }
+
+    #[test]
+    fn shift_month_clamps_and_handles_leap_years() {
+        let dec = shift_month(ts(2024, 12, 28, 10, 0), -12);
+        let dt = Local.timestamp_opt(dec, 0).unwrap();
+        assert_eq!((dt.year(), dt.month(), dt.day()), (2023, 12, 28));
+        let feb = shift_month(ts(2024, 1, 31, 10, 0), 1);
+        let dt = Local.timestamp_opt(feb, 0).unwrap();
+        assert_eq!((dt.year(), dt.month(), dt.day()), (2024, 2, 29));
+        let next_feb = shift_month(ts(2023, 1, 31, 10, 0), 1);
+        let dt = Local.timestamp_opt(next_feb, 0).unwrap();
+        assert_eq!((dt.year(), dt.month(), dt.day()), (2023, 2, 28));
     }
 
     #[test]

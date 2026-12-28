@@ -344,6 +344,7 @@ fn to_day_log(e: &LogEntry) -> DayLog {
     DayLog {
         app_name: e.app_name.clone(),
         category: e.category.clone(),
+        site: e.site.clone(),
         event_type: e.event_type.clone(),
         start_time: e.start_time,
         duration: e.duration,
@@ -355,6 +356,7 @@ fn to_day_log(e: &LogEntry) -> DayLog {
 #[derive(Default)]
 pub struct HeavyCache {
     year_key: i32,
+    year_loaded: bool,
     year: Vec<DayLog>,
     hist_from: i64,
     hist_to: i64,
@@ -376,6 +378,12 @@ pub struct HeavyCache {
 impl HeavyCache {
     pub fn invalidate_settings(&mut self) {
         self.settings_stale = true;
+    }
+
+    pub fn invalidate_data(&mut self) {
+        self.year_loaded = false;
+        self.year.clear();
+        self.hist.clear();
     }
 }
 
@@ -427,8 +435,9 @@ pub async fn fetch_snapshot(
     let (_, h_to) = dates::day_range(dates::days_of_week(1)[6]);
     let y_key = year_of(sel_mid);
 
-    let need_year = cache.year_key != y_key || cache.year.is_empty();
+    let need_year = !cache.year_loaded || cache.year_key != y_key;
     let need_hist = cache.hist_from != h_from || cache.hist_to != h_to || cache.hist.is_empty();
+    let need_today_extra = sel_mid != today_mid;
     let need_month = spec.period == Period::Month;
     let need_now_month = spec.period == Period::Week;
     let need_cur_week = spec.week_offset != 0;
@@ -444,6 +453,13 @@ pub async fn fetch_snapshot(
             tokio::join!(
                 client.get_limits(),
                 client.get_timeline(d_from, d_to),
+                async {
+                    if need_today_extra {
+                        client.get_timeline(today_mid, today_mid + 86400).await
+                    } else {
+                        Vec::new()
+                    }
+                },
                 client.get_timeline(w_from, w_to),
                 async {
                     if need_cur_week {
@@ -509,11 +525,12 @@ pub async fn fetch_snapshot(
             }
         },
     );
-    let (limits, day, week, cur_week, month, now_month, year_new, hist_new) = ranges;
+    let (limits, day, today_extra, week, cur_week, month, now_month, year_new, hist_new) = ranges;
     let (lang_setting, theme_setting, categories) = meta;
     let (report_new, content_new) = analysis;
     if need_year {
         cache.year_key = y_key;
+        cache.year_loaded = true;
         cache.year = year_new.iter().map(to_day_log).collect();
     }
     if need_hist {
@@ -523,6 +540,8 @@ pub async fn fetch_snapshot(
     }
 
     let day_logs: Vec<DayLog> = day.iter().map(to_day_log).collect();
+    let today_entries: &[LogEntry] = if need_today_extra { &today_extra } else { &day };
+    let today_logs: Vec<DayLog> = today_entries.iter().map(to_day_log).collect();
     let week_logs: Vec<DayLog> = week.iter().map(to_day_log).collect();
     let cur_week_logs: Vec<DayLog> = if need_cur_week {
         cur_week.iter().map(to_day_log).collect()
@@ -530,13 +549,14 @@ pub async fn fetch_snapshot(
         week_logs.clone()
     };
     let now_month_logs: Vec<DayLog> = now_month.iter().map(to_day_log).collect();
-    let over = evaluate_limits(&day_logs, &limits, now);
+    let over = evaluate_limits(&today_logs, &limits, now);
     let mut banners: Vec<BannerItem> = over
         .into_iter()
         .filter_map(|(key, minutes)| {
             let (kind, target) = key.split_once(':')?;
             let label = if kind == "app" {
-                day.iter()
+                today_entries
+                    .iter()
                     .find(|e| e.app_name == target)
                     .map(|e| {
                         if e.friendly_name.is_empty() {
@@ -564,6 +584,20 @@ pub async fn fetch_snapshot(
         Period::Week => OverviewPeriod::Week,
         Period::Month => OverviewPeriod::Month,
     };
+    // Today is always fetched live; overlay it on the cached selected year so
+    // the current day/month columns stay fresh without refetching the whole year.
+    let year_logs: Vec<DayLog> = if y_key == year_of(today_mid) {
+        let mut merged: Vec<DayLog> = cache
+            .year
+            .iter()
+            .filter(|l| l.start_time < today_mid || l.start_time >= today_mid + 86400)
+            .cloned()
+            .collect();
+        merged.extend(today_logs.iter().cloned());
+        merged
+    } else {
+        cache.year.clone()
+    };
     let overview = compute_overview(
         logic_period,
         &days,
@@ -571,7 +605,7 @@ pub async fn fetch_snapshot(
         today_mid,
         &day_logs,
         &week_logs,
-        &cache.year,
+        &year_logs,
         &now_month_logs,
         &cache.hist,
         &cur_week_logs,
@@ -640,7 +674,7 @@ pub async fn fetch_snapshot(
     ribbon.sort_by(|a, b| b.1.cmp(&a.1));
 
     let mut usage: HashMap<String, i64> = HashMap::new();
-    for e in &day {
+    for e in today_entries {
         if e.event_type == "system" {
             continue;
         }
@@ -800,6 +834,7 @@ async fn apply_msg(
             let login_changed = matches!(&cmd, Command::SetLoginItem(_));
             cmd.apply(client).await;
             cache.invalidate_settings();
+            cache.invalidate_data();
             login_changed
         }
         WorkerMsg::Tick => false,
@@ -1310,6 +1345,97 @@ mod tests {
         spec.analysis_open = true;
         let snap = fetch_snapshot(&client, &spec, &mut cache).await;
         assert_eq!(snap.report, vec![("productivity".to_string(), 200)]);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn limits_follow_today_not_the_selected_day() {
+        let path = std::env::temp_dir().join(format!("rasid-rune-limits-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let db = Arc::new(Db::open(&path));
+        let client = DataClient::local(db.clone());
+        let today = dates::start_of_day(now_secs());
+        let yesterday = today - 86400;
+        let event = rasid_core::db::LogEvent {
+            event_type: "app",
+            category: "productivity",
+            media_kind: "",
+            friendly: "Editor",
+            site: "",
+            site_friendly: "",
+            series: "",
+            episode: "",
+            app: "editor",
+            title: "main.rs",
+        };
+        db.insert_log(&event, yesterday + 100);
+        db.close_dangling(yesterday + 100 + 7200);
+        Command::SetLimit("editor".into(), "app".into(), 60).apply(&client).await;
+        let spec = QuerySpec {
+            period: Period::Day,
+            selected_day: yesterday,
+            week_offset: 0,
+            group: GroupBy::Category,
+            query: String::new(),
+            settings_open: false,
+            analysis_open: false,
+        };
+        let snap = fetch_snapshot(&client, &spec, &mut HeavyCache::default()).await;
+        assert!(snap.banners.is_empty());
+
+        db.insert_log(&event, today + 100);
+        db.close_dangling(today + 100 + 7200);
+        let snap = fetch_snapshot(&client, &spec, &mut HeavyCache::default()).await;
+        assert!(snap.banners.iter().any(|b| b.kind == "app" && b.target == "editor"));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn current_year_overview_tracks_today_without_refetching_year() {
+        let path = std::env::temp_dir().join(format!("rasid-rune-year-live-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let db = Arc::new(Db::open(&path));
+        let client = DataClient::local(db.clone());
+        let today = dates::start_of_day(now_secs());
+        let spec = QuerySpec {
+            period: Period::Day,
+            selected_day: 0,
+            week_offset: 0,
+            group: GroupBy::Category,
+            query: String::new(),
+            settings_open: false,
+            analysis_open: false,
+        };
+        let mut cache = HeavyCache::default();
+        let first = fetch_snapshot(&client, &spec, &mut cache).await;
+        let today_col = |s: &Snapshot| -> i64 {
+            s.overview
+                .as_ref()
+                .unwrap()
+                .columns
+                .iter()
+                .find(|c| c.is_today)
+                .map(|c| c.total_secs)
+                .unwrap_or(-1)
+        };
+        let before = today_col(&first);
+        let event = rasid_core::db::LogEvent {
+            event_type: "app",
+            category: "productivity",
+            media_kind: "",
+            friendly: "Editor",
+            site: "",
+            site_friendly: "",
+            series: "",
+            episode: "",
+            app: "editor",
+            title: "main.rs",
+        };
+        db.insert_log(&event, today + 100);
+        db.close_dangling(today + 400);
+        let second = fetch_snapshot(&client, &spec, &mut cache).await;
+        assert!(cache.year.is_empty(), "year cache must not refetch on every poll");
+        assert_eq!(today_col(&second), before + 300);
         let _ = std::fs::remove_file(&path);
     }
 

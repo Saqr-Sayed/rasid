@@ -60,6 +60,28 @@ const NEW_COLUMNS: &[(&str, &str)] = &[
     ("media_kind", "TEXT NOT NULL DEFAULT ''"),
 ];
 
+#[cfg(unix)]
+fn harden_dir_permissions(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Err(e) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)) {
+        eprintln!("rasid-db: failed to restrict {}: {e}", path.display());
+    }
+}
+
+#[cfg(not(unix))]
+fn harden_dir_permissions(_path: &Path) {}
+
+#[cfg(unix)]
+fn harden_file_permissions(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Err(e) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
+        eprintln!("rasid-db: failed to restrict {}: {e}", path.display());
+    }
+}
+
+#[cfg(not(unix))]
+fn harden_file_permissions(_path: &Path) {}
+
 impl Db {
     pub fn new() -> Self {
         let data_dir = dirs::data_local_dir().unwrap_or_default();
@@ -73,12 +95,16 @@ impl Db {
             }
         }
         std::fs::create_dir_all(&new_dir).ok();
+        harden_dir_permissions(&new_dir);
         let path = new_dir.join("activity.db");
         Self::open(&path)
     }
 
     pub fn open(path: impl AsRef<Path>) -> Self {
+        let path = path.as_ref();
         let conn = Connection::open(path).expect("db open");
+        harden_file_permissions(path);
+        conn.execute_batch("PRAGMA foreign_keys = ON;").expect("enable foreign keys");
         let db = Db { conn: Mutex::new(conn) };
         db.migrate();
         db
@@ -198,12 +224,14 @@ impl Db {
 
     pub fn insert_log(&self, e: &LogEvent, t: i64) -> i64 {
         let conn = self.conn.lock().unwrap();
-        conn.execute(
+        if let Err(err) = conn.execute(
             "INSERT INTO activity_logs(event_type,app_name,window_title,start_time,
                  friendly_name,site,site_friendly,category,series,episode,media_kind)
              VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
             params![e.event_type, e.app, e.title, t, e.friendly, e.site, e.site_friendly, e.category, e.series, e.episode, e.media_kind],
-        ).ok();
+        ) {
+            eprintln!("rasid-db: insert_log failed: {err}");
+        }
         conn.last_insert_rowid()
     }
 
@@ -230,12 +258,14 @@ impl Db {
             Some(e) => (Some(e), Some(e - start)),
             None => (None, None),
         };
-        conn.execute(
+        if let Err(err) = conn.execute(
             "INSERT INTO activity_logs(event_type,app_name,window_title,start_time,end_time,duration,
                  friendly_name,site,site_friendly,category,series,episode,detail)
              VALUES('system','',?1,?2,?3,?4,'','','','','','',?5)",
             params![title, start, end_time, duration, detail],
-        ).ok();
+        ) {
+            eprintln!("rasid-db: insert_system_event failed: {err}");
+        }
         conn.last_insert_rowid()
     }
 
@@ -244,10 +274,12 @@ impl Db {
         if let Ok(start) = conn.query_row(
             "SELECT start_time FROM activity_logs WHERE id=?1", params![id], |r| r.get::<_, i64>(0)
         ) {
-            conn.execute(
+            if let Err(err) = conn.execute(
                 "UPDATE activity_logs SET end_time=?1, duration=?2 WHERE id=?3",
                 params![end, end - start, id],
-            ).ok();
+            ) {
+                eprintln!("rasid-db: close_log failed: {err}");
+            }
         }
     }
 
@@ -1912,5 +1944,32 @@ mod tests {
         db.backfill_generic_media_kind();
         assert_eq!(kinds(&path), rows, "التشغيل الثاني خامل — الحارس media_kind != ''");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn database_and_directory_permissions_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("rasid-perm-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        harden_dir_permissions(&dir);
+        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        let path = dir.join("activity.db");
+        let _db = Db::open(&path);
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deleting_category_cascades_members() {
+        let db = tmp_db("cascade");
+        let id = db.add_category("مؤقت", "#123456");
+        db.add_category_member(id, "app", "testapp");
+        let _ = db.delete_category(id);
+        let conn = db.conn.lock().unwrap();
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM category_members WHERE category_id=?1", params![id], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
     }
 }

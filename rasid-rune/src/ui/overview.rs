@@ -72,8 +72,8 @@ fn select_column(s: &mut State, period: Period, index: usize) {
     }
 }
 
-fn nav_button(key: &'static str, glyph: &str, enabled: bool, p: Palette, prev: bool) -> El {
-    let label = if prev { "previous" } else { "next" };
+fn nav_button(key: &'static str, glyph: &str, enabled: bool, p: Palette, lang: Lang, prev: bool) -> El {
+    let label = t(lang, if prev { "overview.prev" } else { "overview.next" });
     let base = el()
         .key(key)
         .size(32.0, 32.0)
@@ -88,7 +88,7 @@ fn nav_button(key: &'static str, glyph: &str, enabled: bool, p: Palette, prev: b
     if enabled {
         base.key(key)
             .role("button")
-            .label(label)
+            .label(label.to_string())
             .focusable(true)
             .press_on_return()
             .cursor(Cursor::Pointer)
@@ -191,8 +191,8 @@ pub fn page(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
                 ),
         )
         .child(el().grow(1.0))
-        .child(nav_button("ov-prev", "‹", prev_enabled, p, true))
-        .child(nav_button("ov-next", "›", next_enabled, p, false));
+        .child(nav_button("ov-prev", "‹", prev_enabled, p, lang, true))
+        .child(nav_button("ov-next", "›", next_enabled, p, lang, false));
 
     let chart = chart(s, ov, ov.avg_line_secs, p, lang, dark);
 

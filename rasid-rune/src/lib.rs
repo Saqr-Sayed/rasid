@@ -284,7 +284,7 @@ impl State {
             }
             Period::Day => self.week_offset += 1,
             Period::Month => {
-                self.selected_day = dates::start_of_day(self.selected_day - 365 * 86400);
+                self.selected_day = dates::shift_month(self.selected_day, -1);
             }
         }
         self.refresh();
@@ -298,7 +298,7 @@ impl State {
             }
             Period::Day => self.week_offset = (self.week_offset - 1).max(0),
             Period::Month => {
-                self.selected_day = dates::start_of_day(self.selected_day + 365 * 86400);
+                self.selected_day = dates::shift_month(self.selected_day, 1);
             }
         }
         self.refresh();
@@ -578,6 +578,24 @@ mod tests {
     }
 
     #[test]
+    fn month_navigation_preserves_day_across_leap_year() {
+        use chrono::{Datelike, TimeZone};
+        let mut s = State::default();
+        s.period = Period::Month;
+        s.selected_day = chrono::Local.with_ymd_and_hms(2024, 2, 29, 0, 0, 0).unwrap().timestamp();
+        s.nav_prev();
+        let dt = chrono::Local.timestamp_opt(s.selected_day, 0).unwrap();
+        assert_eq!((dt.year(), dt.month(), dt.day()), (2024, 1, 29));
+        s.nav_next();
+        let dt = chrono::Local.timestamp_opt(s.selected_day, 0).unwrap();
+        assert_eq!((dt.year(), dt.month(), dt.day()), (2024, 2, 29));
+        s.selected_day = chrono::Local.with_ymd_and_hms(2024, 1, 31, 0, 0, 0).unwrap().timestamp();
+        s.nav_next();
+        let dt = chrono::Local.timestamp_opt(s.selected_day, 0).unwrap();
+        assert_eq!((dt.month(), dt.day()), (2, 29));
+    }
+
+    #[test]
     fn weekly_navigation_selects_weeks_and_keeps_weekday() {
         let mut s = State::default();
         s.period = Period::Week;
@@ -748,6 +766,9 @@ mod tests {
         scene_settings(&mut state);
         let mut rt = Runtime::new(state, ui::view, (1400.0, 900.0), Env { system_dark: false, scale: 1.0 });
         rt.frame(0.0);
+        assert!(rt.find("cat-limit-input-1").is_some());
+        assert!(rt.find("cat-limit-save-1").is_some());
+        assert!(rt.find("cat-limit-clear-1").is_some());
         click(&mut rt, "cat-members-1");
         assert_eq!(rt.state.open_members, Some(1));
         assert!(rt.duplicate_keys().is_empty());

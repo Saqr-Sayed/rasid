@@ -444,6 +444,7 @@ mod tests {
         DayLog {
             app_name: "firefox".into(),
             category: "browsing".into(),
+            site: String::new(),
             event_type: "app".into(),
             start_time: start,
             duration: Some(secs),

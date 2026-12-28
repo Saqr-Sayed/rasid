@@ -14,6 +14,10 @@ fn derive_bus_name(app_id: &str) -> Option<String> {
 
 /// أسماء ناقل الجلسة المطابقة للاحقة org.mpris.MediaPlayer2.* (غير حساسة
 /// لحالة الأحرف) — سقوط اكتشاف الاسم عند اختلاف التسمية عن المشتق.
+fn find_matching_bus<'a>(derived: &str, names: &'a [String]) -> Option<&'a String> {
+    names.iter().find(|n| n.eq_ignore_ascii_case(derived))
+}
+
 fn list_mpris_names(conn: &Connection) -> Vec<String> {
     let dbus = match Proxy::new(conn, "org.freedesktop.DBus", "/org/freedesktop/DBus",
                                 "org.freedesktop.DBus") {
@@ -101,14 +105,10 @@ pub fn probe(app_id: &str) -> Option<MediaMeta> {
     let names = list_mpris_names(&conn);
     // الاسم المشتق موجود → عُد بميتاداتاه كما هي (None لموقوف/فارغ) بلا سقوط
     // لمشغل آخر — يمنع إسناد ميتاداتا mpv إلى Showtime المتوقف (القرار 10).
-    if let Some(found) = names.iter().find(|n| n.eq_ignore_ascii_case(&bus)) {
-        return meta_for(&conn, found);
-    }
-    // سقوط: أي مشغل MPRIS آخر يطابق اللاحقة (يغطي اختلاف تسمية Showtime وغيره)
-    for alt in names {
-        if let Some(m) = meta_for(&conn, &alt) { return Some(m); }
-    }
-    None
+    let found = find_matching_bus(&bus, &names)?;
+    // Never borrow metadata from an unrelated player: only the bus derived from
+    // the focused app may be attributed to it.
+    meta_for(&conn, found)
 }
 
 #[cfg(test)]
@@ -126,5 +126,18 @@ mod tests {
         assert_eq!(sniff_mime(&path.to_string_lossy()), Some(MediaMime::Audio),
             "توقيع ID3 يشم حتى بامتداد وهمي — التوقيع لا الامتداد");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn matching_bus_is_case_insensitive_and_exact() {
+        let names = vec![
+            "org.mpris.MediaPlayer2.spotify".to_string(),
+            "org.mpris.MediaPlayer2.Showtime".to_string(),
+        ];
+        assert_eq!(
+            find_matching_bus("org.mpris.MediaPlayer2.showtime", &names).map(String::as_str),
+            Some("org.mpris.MediaPlayer2.Showtime")
+        );
+        assert_eq!(find_matching_bus("org.mpris.MediaPlayer2.mpv", &names), None);
     }
 }

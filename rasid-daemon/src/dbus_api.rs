@@ -204,6 +204,7 @@ pub async fn serve(db: Arc<Db>) -> zbus::Result<(zbus::Connection, ActivityTrack
     let tracker = ActivityTracker::new(db);
     let emitter = tracker.clone();
     let conn = ConnectionBuilder::session()?
+        .name("com.saqr.rasid.Daemon")?
         .name("com.saqr.rasid")?
         .serve_at("/com/saqr/rasid", tracker)?
         .build()

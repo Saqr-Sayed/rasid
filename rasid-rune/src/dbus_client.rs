@@ -161,12 +161,21 @@ async fn proxy_on<'a>(
         .ok()
 }
 
-/// Try `proxy.$method` on the current daemon name first, then on the legacy
-/// name. Returns the first successful result.
+/// Preferred service first, the other as fallback.
+fn service_order(preferred: &'static str) -> [&'static str; 2] {
+    if preferred == DAEMON_SERVICE {
+        [DAEMON_SERVICE, LEGACY_SERVICE]
+    } else {
+        [LEGACY_SERVICE, DAEMON_SERVICE]
+    }
+}
+
+/// Try `proxy.$method` on the service that answered at connect time first,
+/// then on the other name. Returns the first successful result.
 macro_rules! try_both {
-    ($conn:expr, $method:ident($($arg:expr),*)) => {{
+    ($conn:expr, $preferred:expr, $method:ident($($arg:expr),*)) => {{
         let mut result = None;
-        for service in [DAEMON_SERVICE, LEGACY_SERVICE] {
+        for service in service_order($preferred) {
             if let Some(proxy) = proxy_on($conn, service).await {
                 if let Ok(v) = proxy.$method($($arg),*).await {
                     result = Some(v);
@@ -186,7 +195,7 @@ macro_rules! try_both {
 macro_rules! call {
     ($self:expr, $method:ident($($arg:expr),*), $local:expr) => {{
         if let Some(conn) = &$self.conn {
-            if let Some(v) = try_both!(conn, $method($($arg),*)) {
+            if let Some(v) = try_both!(conn, $self.service, $method($($arg),*)) {
                 return v;
             }
         }
@@ -258,7 +267,7 @@ impl DataClient {
         {
             Ok(conn) => {
                 let mut found = None;
-                for service in [DAEMON_SERVICE, LEGACY_SERVICE] {
+                for service in service_order(DAEMON_SERVICE) {
                     if let Some(proxy) = proxy_on(&conn, service).await {
                         if matches!(proxy.ping().await, Ok(true)) {
                             found = Some(service);
@@ -616,6 +625,12 @@ mod tests {
         assert_eq!(LEGACY_SERVICE, "com.saqr.rasid");
         assert_ne!(DAEMON_SERVICE, LEGACY_SERVICE);
         assert!(DAEMON_SERVICE.starts_with(LEGACY_SERVICE));
+    }
+
+    #[test]
+    fn service_order_tries_the_connected_name_first() {
+        assert_eq!(service_order(DAEMON_SERVICE), [DAEMON_SERVICE, LEGACY_SERVICE]);
+        assert_eq!(service_order(LEGACY_SERVICE), [LEGACY_SERVICE, DAEMON_SERVICE]);
     }
 
     #[test]

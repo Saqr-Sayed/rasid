@@ -1,3 +1,5 @@
+> **Historical design note:** this file describes the earlier rose-ring visual direction. The shipped Rune frontend uses the Nocturne palette and Day Stack icon in `rasid-rune/src/theme.rs` and `rasid-rune/assets/`.
+
 ---
 name: Rasid
 description: Warm, playful desktop screen-time tracker with a rose-ring rasid mark

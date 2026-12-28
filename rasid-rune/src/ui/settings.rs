@@ -400,6 +400,67 @@ fn categories_section(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
             .fill(p.surface_soft.alpha(0.4))
             .child(top);
 
+        let cat_name = c.name.clone();
+        let limit_key = format!("list-limit-category-{cat_name}");
+        let limit = s.limit_for("category", &cat_name);
+        let used = used_minutes(s, "category", &cat_name);
+        let mut limit_row = row()
+            .w_full()
+            .flex_wrap()
+            .center_y()
+            .gap(6.0)
+            .child(
+                map_field(
+                    s,
+                    MapKind::Row,
+                    &limit_key,
+                    &t(lang, "settings.categories.limitPlaceholder"),
+                    p,
+                    Some(100.0),
+                )
+                .key(format!("cat-limit-input-{id}")),
+            )
+            .child(
+                common::text_button(
+                    format!("cat-limit-save-{id}"),
+                    &t(lang, "settings.categories.setLimit"),
+                    p,
+                    false,
+                )
+                .on_press({
+                    let cat_name = cat_name.clone();
+                    move |s: &mut State| set_limit_row(s, "category", &cat_name)
+                }),
+            );
+        if let Some(max) = limit {
+            limit_row = limit_row
+                .child(
+                    text(tf(
+                        lang,
+                        "settings.limits.used",
+                        &[("used", &used.to_string()), ("max", &max.to_string())],
+                    ))
+                    .font(common::style(12.5, if used > max { 700.0 } else { 500.0 }))
+                    .color(if used > max { p.danger } else { p.ink_muted }),
+                )
+                .child(
+                    common::text_button(
+                        format!("cat-limit-clear-{id}"),
+                        &t(lang, "settings.categories.clearLimit"),
+                        p,
+                        false,
+                    )
+                    .on_press({
+                        let cat_name = cat_name.clone();
+                        move |s: &mut State| {
+                            s.mutate(Command::RemoveLimit(cat_name.clone()));
+                            s.refresh();
+                        }
+                    }),
+                );
+        }
+        cat_col = cat_col.child(limit_row);
+
         if open {
             let mut member_panel = col()
                 .key(format!("cat-member-panel-{id}"))

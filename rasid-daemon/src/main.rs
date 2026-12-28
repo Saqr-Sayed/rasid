@@ -21,11 +21,15 @@ fn pick_backend() -> Option<impl WindowSource> {
 /// The daemon starts at login before gnome-shell finishes loading extensions,
 /// so retry until the Rasid extension owns its bus name.
 fn wait_for_backend() -> impl WindowSource {
+    let mut attempt = 0u32;
     loop {
         if let Some(b) = pick_backend() {
             return b;
         }
-        println!("waiting for the GNOME Shell extension...");
+        if attempt % 12 == 0 {
+            println!("waiting for the GNOME Shell extension...");
+        }
+        attempt += 1;
         std::thread::sleep(Duration::from_secs(5));
     }
 }

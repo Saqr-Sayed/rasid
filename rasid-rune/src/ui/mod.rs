@@ -246,7 +246,7 @@ fn toolbar(s: &State, p: Palette, lang: Lang) -> El {
         let back = el()
             .key("settings-back")
             .role("button")
-            .label("Back")
+            .label(crate::i18n::t(lang, "settings.back"))
             .focusable(true)
             .press_on_return()
             .cursor(Cursor::Pointer)

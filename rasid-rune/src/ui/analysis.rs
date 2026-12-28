@@ -328,7 +328,7 @@ fn series_row(
         .color(p.ink_muted)
         .key(format!("series-toggle-{bucket}-{}", item.name))
         .role("button")
-        .label(if collapsed { "expand" } else { "collapse" })
+        .label(t(lang, if collapsed { "analysis.expand" } else { "analysis.collapse" }))
         .focusable(true)
         .cursor(Cursor::Pointer)
         .padding(4.0)

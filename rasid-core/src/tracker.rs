@@ -131,7 +131,16 @@ pub fn run_tracker_loop<F>(
 
         let (app, title) = backend.active_window();
 
-        if (app != prev_app || title != prev_title) && !app.is_empty() {
+        if app.is_empty() {
+            if let Some(id) = current_log_id.take() {
+                db.close_log(id, now);
+            }
+            prev_app.clear();
+            prev_title.clear();
+            continue;
+        }
+
+        if app != prev_app || title != prev_title {
             let now = unix_now();
 
             // سياق المجلد قبل فحص المستثنيات — تجاهل المستخدم لـ Nautilus لا يلغي
@@ -140,7 +149,7 @@ pub fn run_tracker_loop<F>(
                 last_folder = Some((title.clone(), now));
             }
 
-            if let Some(id) = current_log_id {
+            if let Some(id) = current_log_id.take() {
                 db.close_log(id, now);
             }
 
@@ -165,10 +174,6 @@ pub fn run_tracker_loop<F>(
             }
             // مستبعد: أغلِق الحدث الجاري ولا تسجّل، دون إطلاق إشارة التغيير
             if db.is_ignored("app", &app) || db.is_ignored("site", &enriched.site) {
-                if let Some(id) = current_log_id {
-                    db.close_log(id, now);
-                    current_log_id = None;
-                }
                 prev_app.clear();
                 prev_title.clear();
                 continue;
@@ -176,7 +181,7 @@ pub fn run_tracker_loop<F>(
             let friendly = db.friendly_name(&app);
             let site_friendly = db.site_friendly_name(&enriched.site);
             let category: String = db.resolve_category(&app, &enriched.site, enriched.category);
-            let override_series = db.resolve_series(&app, &title);
+            let override_series = db.resolve_series(&app, &effective_title);
             // سياق المجلد لصفوف الوسائط فقط — صف المدير نفسه لا يستعير عنوانه
             let folder = if crate::classifier::is_file_manager(&app) { None } else { last_folder.as_ref() };
             let series = final_series(&enriched.series, enriched.series_weak, override_series.as_deref(),
@@ -500,6 +505,53 @@ mod tests {
             "Papers خارج is_media_app — لا تجاوز");
         assert_eq!(rows[0].window_title, "رسالة في الطريق الي ثقافتنا.pdf",
             "العنوان غير العام لا يُستبدل حتى مع mime");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn empty_window_closes_open_event() {
+        let path = std::env::temp_dir().join(format!("rasid-tracker-empty-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let db = std::sync::Arc::new(Db::open(&path));
+        let backend = FakeSource(vec![
+            ("firefox.desktop".into(), "title".into()),
+            (String::new(), String::new()),
+        ], 0);
+        let sys = SysEvents::new();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            run_tracker_loop(db.clone(), backend, &sys, &|_, _| None, |_, _, _| { let _ = tx.send(()); });
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2200));
+        let db = Db::open(&path);
+        let rows = db.get_timeline(0, i64::MAX);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].end_time.is_some(), "no focused window must close the previous event");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn series_override_uses_effective_media_title() {
+        let path = std::env::temp_dir().join(format!("rasid-tracker-meta-ovr-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let db = std::sync::Arc::new(Db::open(&path));
+        db.set_series_override("فيلم", "أفلامي");
+        let backend = FakeSource(vec![
+            ("org.gnome.Showtime.desktop".into(), "Video Player".into()),
+        ], 0);
+        let sys = SysEvents::new();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let meta = |_: &str, _: &str| Some(MediaMeta { title: Some("فيلم".to_string()),
+                mime: Some(MediaMime::Video) });
+            run_tracker_loop(db.clone(), backend, &sys, &meta, |_, _, _| { let _ = tx.send(()); });
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let db = Db::open(&path);
+        let rows = db.get_timeline(0, i64::MAX);
+        assert_eq!(rows[0].series, "أفلامي");
         let _ = std::fs::remove_file(&path);
     }
 }

@@ -6,7 +6,7 @@ product
 
 ## Users
 
-Arabic-first personal screen-time tool. The user tracks how they spend time on their Linux desktop (apps, sites, categories), sets daily limits, and gets warned when a limit is exceeded. Used daily, in short glances, from the tray and from a resizable window (min 900x600, default 1280x800). RTL primary, with English support.
+Arabic-first personal screen-time tool. The user tracks how they spend time on their Linux desktop (apps, sites, categories), sets daily limits, and gets warned when a limit is exceeded. Used daily, in short glances, in a resizable window (min 900x600, default 1280x800). Closing the window leaves `rasid-daemon` tracking in the background. RTL primary, with English support.
 
 ## Product Purpose
 
@@ -14,7 +14,7 @@ Rasid watches the desktop quietly and reports honestly: where time went, by day/
 
 ## Brand Personality
 
-Warm, playful, friendly (دافئ، مرحّب، ودود). Rose family colors, soft warm surfaces, pill-shaped controls, rounded corners, gentle rose-tinted shadows. The tone of a friendly reminder, not a supervisor.
+Calm, warm, friendly (هادئ، دافئ، ودود) — the Nocturne identity: deep ink/indigo surfaces, cream and apricot accents, rose used sparingly for emphasis, generous rounded corners and soft shadows. The tone of a quiet reminder, not a supervisor.
 
 ## Anti-references
 
