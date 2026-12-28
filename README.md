@@ -45,21 +45,22 @@ Closing the window closes only the interface; the background daemon keeps collec
 You need Rust 1.99.1 (pinned in `rust-toolchain.toml`), `libxkbcommon0`, `libwayland-client0`, and a Vulkan driver or Rune's CPU fallback.
 
 ```sh
-cargo build --release -p rasid-rune -p rasid-daemon
+./scripts/install.sh
 ```
 
-Then install the pieces into your home directory:
+The script builds the release binaries, installs them and the desktop assets into
+`~/.local`, then enables `rasid.service` and the GNOME Shell extension. You can
+also build and install manually:
 
 ```sh
+cargo build --release -p rasid-rune -p rasid-daemon
 mkdir -p ~/.local/bin ~/.config/systemd/user ~/.local/share/applications \
   ~/.local/share/icons/hicolor ~/.local/share/gnome-shell/extensions
-
 cp target/release/rasid-rune target/release/rasid-daemon ~/.local/bin/
 cp packaging/rasid.service ~/.config/systemd/user/
 cp packaging/com.saqr.rasid.desktop ~/.local/share/applications/
 cp -r packaging/icons/hicolor/* ~/.local/share/icons/hicolor/
 cp -r packaging/rasid@saqr ~/.local/share/gnome-shell/extensions/
-
 systemctl --user daemon-reload
 systemctl --user enable --now rasid.service
 gnome-extensions enable rasid@saqr

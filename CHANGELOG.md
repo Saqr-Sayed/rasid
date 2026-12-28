@@ -22,6 +22,11 @@ All notable changes to Rasid, per release (tags `v1`, `v2`, …).
 - Add data ownership tools: SQLite backup, range CSV export, confirmed restore
   with sidecar backup, optional retention pruning, weekly review notes in
   Insights, and a storage-error banner for unreadable databases.
+- Track MPRIS changes while a media window stays focused, so each track/episode
+  gets its own closed row and series overrides follow the effective media title.
+- Escape LIKE wildcards in timeline search and match friendly names, sites,
+  categories, series, episodes, and system details.
+- Add `scripts/install.sh` for repeatable release installation.
 - Accessibility and performance polish: full keyboard shortcuts with hints,
   high-contrast theme with tested WCAG ratios, Arabic CLDR plurals and
   Arabic-Indic digits, incremental Insights caching by activity revision,

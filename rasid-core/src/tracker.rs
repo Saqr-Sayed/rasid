@@ -67,6 +67,8 @@ pub fn run_tracker_loop<F>(
 {
     let mut prev_app = String::new();
     let mut prev_title = String::new();
+    let mut prev_effective_title = String::new();
+    let mut prev_media_mime: Option<MediaMime> = None;
     let mut last_folder: Option<(String, i64)> = None;
     let mut current_log_id: Option<i64> = None;
     let mut sleep_open_id: Option<i64> = None;
@@ -105,6 +107,8 @@ pub fn run_tracker_loop<F>(
                     close_log_at(&mut current_log_id, at);
                     prev_app.clear();
                     prev_title.clear();
+                    prev_effective_title.clear();
+                    prev_media_mime = None;
                     sleep_open_id = Some(db.insert_system_event("sleep", "", at, None));
                 }
                 "wake" => {
@@ -117,6 +121,8 @@ pub fn run_tracker_loop<F>(
                     close_log_at(&mut current_log_id, ev.at);
                     prev_app.clear();
                     prev_title.clear();
+                    prev_effective_title.clear();
+                    prev_media_mime = None;
                     db.insert_system_event(ev.kind, "", ev.at, Some(ev.at));
                 }
                 _ => {}
@@ -129,6 +135,8 @@ pub fn run_tracker_loop<F>(
             close_log_at(&mut current_log_id, last_poll);
             prev_app.clear();
             prev_title.clear();
+            prev_effective_title.clear();
+            prev_media_mime = None;
             db.insert_system_event("sleep", "", last_poll, Some(now));
         }
 
@@ -150,6 +158,8 @@ pub fn run_tracker_loop<F>(
             }
             prev_app.clear();
             prev_title.clear();
+            prev_effective_title.clear();
+            prev_media_mime = None;
             if away_start.is_none() {
                 away_start = Some(idle_start);
             }
@@ -163,6 +173,8 @@ pub fn run_tracker_loop<F>(
             }
             prev_app.clear();
             prev_title.clear();
+            prev_effective_title.clear();
+            prev_media_mime = None;
         }
         let (app, title) = backend.active_window();
 
@@ -172,30 +184,45 @@ pub fn run_tracker_loop<F>(
             }
             prev_app.clear();
             prev_title.clear();
+            prev_effective_title.clear();
+            prev_media_mime = None;
             continue;
         }
 
-        if app != prev_app || title != prev_title {
-            let now = unix_now();
+        let window_changed = app != prev_app || title != prev_title;
+        let media_app = crate::classifier::is_media_app(&app);
+        if !window_changed && !media_app {
+            continue;
+        }
 
-            // سياق المجلد قبل فحص المستثنيات — تجاهل المستخدم لـ Nautilus لا يلغي
-            // وظيفة السياق، وصف Nautilus نفسه يُسجَّل كالمعتاد كتطبيق عادي
-            if crate::classifier::is_file_manager(&app) {
-                last_folder = Some((title.clone(), now));
-            }
+        // سياق المجلد قبل فحص المستثنيات — تجاهل المستخدم لـ Nautilus لا يلغي
+        // وظيفة السياق، وصف Nautilus نفسه يُسجَّل كالمعتاد كتطبيق عادي
+        if window_changed && crate::classifier::is_file_manager(&app) {
+            last_folder = Some((title.clone(), unix_now()));
+        }
+
+        // ميتاداتا الوسائط (MPRIS/توقيع ملف) تُقرأ عند تغيّر النافذة، ثم كل ثانية
+        // لتطبيق وسائط نشط حتى لا يضيع تبديل المقطع/الحلقة داخل نافذة ثابتة العنوان.
+        let meta = metadata(&app, &title);
+        let effective_title = if crate::classifier::is_generic_title(&app, &title) {
+            meta.as_ref().and_then(|m| m.title.clone()).unwrap_or_else(|| title.clone())
+        } else {
+            title.clone()
+        };
+        let media_mime = meta.as_ref().and_then(|m| m.mime);
+        if !window_changed
+            && effective_title == prev_effective_title
+            && media_mime == prev_media_mime
+        {
+            continue;
+        }
+
+        {
+            let now = unix_now();
 
             if let Some(id) = current_log_id.take() {
                 db.close_log(id, now);
             }
-
-            // ميتاداتا الوسائط (MPRIS/توقيع ملف) تُقرأ قبل enrich: العنوان
-            // البديل يحل محل العام، وتجاوز mime يقع بعد enrich بحارس is_media_app
-            let meta = metadata(&app, &title);
-            let effective_title = if crate::classifier::is_generic_title(&app, &title) {
-                meta.as_ref().and_then(|m| m.title.clone()).unwrap_or_else(|| title.clone())
-            } else {
-                title.clone()
-            };
 
             let mut enriched = crate::classifier::enrich(&app, &effective_title);
             // تجاوز mime (القرار 9): مشغلات الوسائط فقط — القراءة (Papers/Evince)
@@ -211,6 +238,8 @@ pub fn run_tracker_loop<F>(
             if db.is_ignored("app", &app) || db.is_ignored("site", &enriched.site) {
                 prev_app.clear();
                 prev_title.clear();
+                prev_effective_title.clear();
+                prev_media_mime = None;
                 continue;
             }
             let friendly = db.friendly_name(&app);
@@ -238,6 +267,8 @@ pub fn run_tracker_loop<F>(
 
             prev_app = app.clone();
             prev_title = title.clone();
+            prev_effective_title = effective_title;
+            prev_media_mime = media_mime;
         }
     }
 }
@@ -563,6 +594,39 @@ mod tests {
         let rows = db.get_timeline(0, i64::MAX);
         assert_eq!(rows.len(), 1);
         assert!(rows[0].end_time.is_some(), "no focused window must close the previous event");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn mpris_polls_while_media_window_stays_focused() {
+        let path = std::env::temp_dir().join(format!("rasid-tracker-mpris-poll-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let db = std::sync::Arc::new(Db::open(&path));
+        let backend = FakeSource(vec![
+            ("org.gnome.Showtime.desktop".into(), "Video Player".into()),
+        ], 0);
+        let sys = SysEvents::new();
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let meta = |_: &str, _: &str| {
+                let n = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Some(MediaMeta {
+                    title: Some(if n == 0 { "Track A".to_string() } else { "Track B".to_string() }),
+                    mime: Some(MediaMime::Audio),
+                })
+            };
+            run_tracker_loop(db.clone(), backend, &sys, &meta, |_, _, _| { let _ = tx.send(()); });
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let db = Db::open(&path);
+        let rows = db.get_timeline(0, i64::MAX);
+        assert!(rows.iter().any(|r| r.window_title == "Track B" && r.end_time.is_none()),
+            "new MPRIS track starts a fresh open row: {rows:?}");
+        assert!(rows.iter().any(|r| r.window_title == "Track A" && r.end_time.is_some()),
+            "previous track row closes on metadata change: {rows:?}");
         let _ = std::fs::remove_file(&path);
     }
 

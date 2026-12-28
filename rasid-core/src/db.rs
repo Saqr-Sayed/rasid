@@ -439,25 +439,48 @@ impl Db {
         let text = parsed.text.trim().to_string();
         let mut where_parts: Vec<String> = Vec::new();
         let mut args: Vec<rusqlite::types::Value> = Vec::new();
+        let like_pattern = |raw: &str| -> String {
+            let escaped = raw
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_");
+            format!("%{escaped}%")
+        };
         if !text.is_empty() {
-            where_parts.push("(window_title LIKE ? OR app_name LIKE ?)".to_string());
-            let pat = format!("%{}%", text);
-            args.push(pat.clone().into());
-            args.push(pat.into());
+            where_parts.push(
+                "(window_title LIKE ? ESCAPE '\\' OR app_name LIKE ? ESCAPE '\\' \
+                  OR friendly_name LIKE ? ESCAPE '\\' OR site LIKE ? ESCAPE '\\' \
+                  OR site_friendly LIKE ? ESCAPE '\\' OR category LIKE ? ESCAPE '\\' \
+                  OR series LIKE ? ESCAPE '\\' OR episode LIKE ? ESCAPE '\\' \
+                  OR detail LIKE ? ESCAPE '\\')"
+                    .to_string(),
+            );
+            let pat = like_pattern(&text);
+            for _ in 0..9 {
+                args.push(pat.clone().into());
+            }
         }
         if let Some(app) = parsed.app {
-            where_parts.push("(LOWER(app_name) LIKE ? OR LOWER(friendly_name) LIKE ?)".to_string());
-            let pat = format!("%{}%", app.to_lowercase());
+            where_parts.push(
+                "(LOWER(app_name) LIKE ? ESCAPE '\\' OR LOWER(friendly_name) LIKE ? ESCAPE '\\')"
+                    .to_string(),
+            );
+            let pat = like_pattern(&app.to_lowercase());
             args.push(pat.clone().into());
             args.push(pat.into());
         }
         if let Some(site) = parsed.site {
-            where_parts.push("LOWER(site) LIKE ?".to_string());
-            args.push(format!("%{}%", site.to_lowercase()).into());
+            where_parts.push(
+                "(LOWER(site) LIKE ? ESCAPE '\\' OR LOWER(site_friendly) LIKE ? ESCAPE '\\')"
+                    .to_string(),
+            );
+            let pat = like_pattern(&site.to_lowercase());
+            args.push(pat.clone().into());
+            args.push(pat.into());
         }
         if let Some(category) = parsed.category {
-            where_parts.push("LOWER(category) LIKE ?".to_string());
-            args.push(format!("%{}%", category.to_lowercase()).into());
+            where_parts.push("LOWER(category) LIKE ? ESCAPE '\\'".to_string());
+            args.push(like_pattern(&category.to_lowercase()).into());
         }
         if let Some(from) = parsed.from {
             where_parts.push("start_time >= ?".to_string());
@@ -2822,6 +2845,35 @@ mod tests {
         assert!(db.backup_to("/tmp/never-should-be-created.db").is_err());
         let _ = std::fs::remove_file(&path);
     }
+    #[test]
+    fn search_escapes_like_wildcards_and_matches_richer_fields() {
+        let db = tmp_db("search-escape");
+        let insert = |app: &str, friendly: &str, title: &str, site: &str, site_friendly: &str,
+                      category: &str, series: &str, episode: &str| {
+            let event = LogEvent {
+                event_type: "app", category, media_kind: "", friendly, site, site_friendly,
+                series, episode, app, title,
+            };
+            let id = db.insert_log(&event, 1000);
+            db.close_log(id, 1060);
+        };
+        insert("editor", "Code Editor", "100% done", "", "", "productivity", "", "");
+        insert("editor", "Code Editor", "100X done", "", "", "productivity", "", "");
+        insert("editor", "Code Editor", "a_b", "", "", "productivity", "", "");
+        insert("editor", "Code Editor", "acb", "", "", "productivity", "", "");
+        insert("browser", "Web Browser", "GitHub page", "github.com", "GitHub", "browsing",
+               "MyShow", "E01");
+        db.insert_system_event("detail-token", "Other title", 1100, Some(1160));
+        assert_eq!(db.search("100%").iter().map(|r| r.window_title.as_str()).collect::<Vec<_>>(), vec!["100% done"]);
+        assert_eq!(db.search("a_b").iter().map(|r| r.window_title.as_str()).collect::<Vec<_>>(), vec!["a_b"]);
+        assert!(db.search("GitHub").iter().any(|r| r.window_title == "GitHub page"), "matches site_friendly");
+        assert!(db.search("Code Editor").iter().all(|r| r.app_name == "editor"), "matches friendly_name");
+        assert!(db.search("MyShow").iter().any(|r| r.series == "MyShow"), "matches series");
+        assert!(db.search("E01").iter().any(|r| r.episode == "E01"), "matches episode");
+        assert!(db.search("detail-token").iter().any(|r| r.detail == "detail-token"), "matches detail");
+        assert!(db.search("site:github").iter().any(|r| r.window_title == "GitHub page"), "site filter matches site_friendly");
+    }
+
     #[test]
     fn category_rules_precedence_regex_and_reclassify() {
         let path = std::env::temp_dir().join(format!("rasid-db-rules-{}.db", std::process::id()));

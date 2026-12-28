@@ -45,21 +45,20 @@
 تحتاج إلى Rust 1.99.1 (المثبّت في `rust-toolchain.toml`)، والحزمتين `libxkbcommon0` و`libwayland-client0`، ومشغّل Vulkan أو مسار المعالج الاحتياطي في Rune.
 
 ```sh
-cargo build --release -p rasid-rune -p rasid-daemon
+./scripts/install.sh
 ```
 
-ثم ثبّت المكوّنات في مجلد المستخدم:
+يبني السكربت الملفين التنفيذيين للإصدار ويثبّتهما مع ملفات سطح المكتب في `~/.local`، ثم يفعّل `rasid.service` وإضافة GNOME Shell. ويمكنك البناء والتثبيت يدوياً أيضاً:
 
 ```sh
+cargo build --release -p rasid-rune -p rasid-daemon
 mkdir -p ~/.local/bin ~/.config/systemd/user ~/.local/share/applications \
   ~/.local/share/icons/hicolor ~/.local/share/gnome-shell/extensions
-
 cp target/release/rasid-rune target/release/rasid-daemon ~/.local/bin/
 cp packaging/rasid.service ~/.config/systemd/user/
 cp packaging/com.saqr.rasid.desktop ~/.local/share/applications/
 cp -r packaging/icons/hicolor/* ~/.local/share/icons/hicolor/
 cp -r packaging/rasid@saqr ~/.local/share/gnome-shell/extensions/
-
 systemctl --user daemon-reload
 systemctl --user enable --now rasid.service
 gnome-extensions enable rasid@saqr

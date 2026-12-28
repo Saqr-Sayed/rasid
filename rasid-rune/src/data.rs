@@ -1040,6 +1040,7 @@ pub fn spawn_worker(handle: AppHandle<State>, initial_spec: QuerySpec) -> Unboun
                         tokio::select! {
                             msg = rx.recv() => {
                                 let Some(msg) = msg else { break };
+                                let typing = is_typing_refresh(&spec, &msg);
                                 let (login, outcome) = apply_msg(&client, &mut spec, &mut cache, msg).await;
                                 login_dirty |= login;
                                 apply_maintenance_outcome(&mut maintenance_error, outcome);
@@ -1047,6 +1048,21 @@ pub fn spawn_worker(handle: AppHandle<State>, initial_spec: QuerySpec) -> Unboun
                                     let (login, outcome) = apply_msg(&client, &mut spec, &mut cache, msg).await;
                                     login_dirty |= login;
                                     apply_maintenance_outcome(&mut maintenance_error, outcome);
+                                }
+                                if typing {
+                                    // Coalesce fast keystrokes so search hits SQLite once the query settles.
+                                    let mut deadline = tokio::time::Instant::now() + Duration::from_millis(180);
+                                    loop {
+                                        match tokio::time::timeout_at(deadline, rx.recv()).await {
+                                            Ok(Some(msg)) => {
+                                                let (login, outcome) = apply_msg(&client, &mut spec, &mut cache, msg).await;
+                                                login_dirty |= login;
+                                                apply_maintenance_outcome(&mut maintenance_error, outcome);
+                                                deadline = tokio::time::Instant::now() + Duration::from_millis(180);
+                                            }
+                                            _ => break,
+                                        }
+                                    }
                                 }
                             }
                             _ = timer.tick() => {}
@@ -1136,6 +1152,14 @@ fn apply_maintenance_outcome(
             }
         }
     }
+}
+
+fn is_typing_refresh(spec: &Option<QuerySpec>, msg: &WorkerMsg) -> bool {
+    matches!(
+        (spec, msg),
+        (Some(cur), WorkerMsg::Refresh(next))
+            if cur.query.trim() != next.query.trim() && !next.query.trim().is_empty()
+    )
 }
 
 /// Returns (login-item changed, optional maintenance result).
@@ -2088,6 +2112,31 @@ mod tests {
         assert_eq!(snap.retention_months, 6);
         assert!(snap.storage_error.is_none());
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn search_typing_refreshes_are_debounced_but_clearing_is_immediate() {
+        let mut spec = Some(QuerySpec {
+            period: Period::Day,
+            selected_day: 0,
+            week_offset: 0,
+            group: GroupBy::Category,
+            query: String::new(),
+            settings_open: false,
+            analysis_open: false,
+            insights_open: false,
+        });
+        let mut next = spec.clone().unwrap();
+        next.query = "you".into();
+        assert!(is_typing_refresh(&spec, &WorkerMsg::Refresh(next.clone())));
+        spec = Some(next);
+        let mut next2 = spec.clone().unwrap();
+        next2.query = "youtube".into();
+        assert!(is_typing_refresh(&spec, &WorkerMsg::Refresh(next2)));
+        let mut clear = spec.clone().unwrap();
+        clear.query = String::new();
+        assert!(!is_typing_refresh(&spec, &WorkerMsg::Refresh(clear)));
+        assert!(!is_typing_refresh(&spec, &WorkerMsg::Tick));
     }
 
     #[tokio::test]

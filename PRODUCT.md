@@ -6,7 +6,7 @@ product
 
 ## Users
 
-Arabic-first personal screen-time tool. The user tracks how they spend time on their Linux desktop (apps, sites, categories), sets daily limits, and gets warned when a limit is exceeded. Used daily, in short glances, in a resizable window (min 900x600, default 1280x800). Closing the window leaves `rasid-daemon` tracking in the background. RTL primary, with English support.
+Arabic-first personal screen-time tool. The user tracks how they spend time on their Linux desktop (apps, sites, categories), sets daily limits, and gets warned when a limit is exceeded. Used daily, in short glances, in a resizable window (min 980x680, default 1400x900). Closing the window leaves `rasid-daemon` tracking in the background. RTL primary, with English support.
 
 ## Product Purpose
 
@@ -31,4 +31,4 @@ Calm, warm, friendly (هادئ، دافئ، ودود) — the Nocturne identity:
 
 ## Accessibility & Inclusion
 
-WCAG AA baseline: 4.5:1 contrast for body text, 3:1 for large text, full keyboard navigation, visible focus states, prefers-reduced-motion respected (already implemented globally).
+WCAG AA baseline: 4.5:1 contrast for body text, 3:1 for large text, a dedicated high-contrast theme, full keyboard navigation with visible shortcut hints (`Ctrl+1..4`, `Ctrl+,`, `F`, `Esc`), visible focus states, and reduced-motion support.

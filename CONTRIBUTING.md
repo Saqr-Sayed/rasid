@@ -25,8 +25,7 @@ No Node.js or GTK/WebKit development packages are needed.
 ## Testing
 
 ```sh
-cargo test -p rasid-core
-cargo test -p rasid-rune
+cargo test --workspace --no-fail-fast
 ```
 
 Headless snapshots for visual checks:
