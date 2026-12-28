@@ -16,6 +16,10 @@ pub struct MediaMeta {
 /// Source of the currently focused window (app id/name, window title).
 pub trait WindowSource: Send {
     fn active_window(&mut self) -> (String, String);
+    /// Seconds since the last user input, when the backend can detect it.
+    fn idle_seconds(&mut self) -> Option<u64> {
+        None
+    }
 }
 
 pub fn unix_now() -> i64 {
@@ -66,6 +70,7 @@ pub fn run_tracker_loop<F>(
     let mut last_folder: Option<(String, i64)> = None;
     let mut current_log_id: Option<i64> = None;
     let mut sleep_open_id: Option<i64> = None;
+    let mut away_start: Option<i64> = None;
 
     let mut last_hb = unix_now();
     let mut last_poll = unix_now();
@@ -129,6 +134,36 @@ pub fn run_tracker_loop<F>(
 
         last_poll = now;
 
+        let idle_limit = db
+            .get_setting("idle_threshold_seconds")
+            .unwrap_or_default()
+            .trim()
+            .parse::<u64>()
+            .ok()
+            .filter(|v| *v > 0)
+            .unwrap_or(300);
+        let idle_secs = backend.idle_seconds().unwrap_or(0);
+        if idle_secs >= idle_limit {
+            let idle_start = now - idle_secs as i64;
+            if current_log_id.is_some() {
+                close_log_at(&mut current_log_id, idle_start);
+            }
+            prev_app.clear();
+            prev_title.clear();
+            if away_start.is_none() {
+                away_start = Some(idle_start);
+            }
+            last_poll = now;
+            continue;
+        }
+        if let Some(start) = away_start.take() {
+            let end = now.max(start);
+            if end > start {
+                db.insert_system_event("away", "", start, Some(end));
+            }
+            prev_app.clear();
+            prev_title.clear();
+        }
         let (app, title) = backend.active_window();
 
         if app.is_empty() {
@@ -180,7 +215,7 @@ pub fn run_tracker_loop<F>(
             }
             let friendly = db.friendly_name(&app);
             let site_friendly = db.site_friendly_name(&enriched.site);
-            let category: String = db.resolve_category(&app, &enriched.site, enriched.category);
+            let category: String = db.resolve_category_with_title(&app, &enriched.site, &effective_title, enriched.category);
             let override_series = db.resolve_series(&app, &effective_title);
             // سياق المجلد لصفوف الوسائط فقط — صف المدير نفسه لا يستعير عنوانه
             let folder = if crate::classifier::is_file_manager(&app) { None } else { last_folder.as_ref() };

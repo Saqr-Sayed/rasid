@@ -117,6 +117,16 @@ trait RasidBus {
     async fn get_limit_schedules(&self) -> zbus::Result<Vec<(String, String, i64, i64, i64, i64, i64)>>;
     async fn set_limit_schedule(&self, target: &str, kind: &str, minutes: i64, start_minute: i64, end_minute: i64, days_mask: i64) -> zbus::Result<()>;
     async fn set_limit_snooze(&self, target: &str, until: i64) -> zbus::Result<()>;
+    async fn get_category_rules(&self) -> zbus::Result<Vec<(i64, String, String, String, i64, i64)>>;
+    async fn set_category_rule(
+        &self,
+        category: &str,
+        field: &str,
+        pattern: &str,
+        is_regex: i64,
+        priority: i64,
+    ) -> zbus::Result<i64>;
+    async fn remove_category_rule(&self, id: i64) -> zbus::Result<()>;
     async fn get_goals(&self) -> zbus::Result<Vec<(String, String, i64, String)>>;
     async fn set_goal(&self, target: &str, kind: &str, minutes: i64, direction: &str) -> zbus::Result<()>;
     async fn remove_goal(&self, target: &str) -> zbus::Result<()>;
@@ -486,6 +496,30 @@ impl DataClient {
     pub async fn get_goals(&self) -> Vec<(String, String, i64, String)> {
         call!(self, get_goals(), |db: &Db| db.get_goals())
     }
+    pub async fn get_category_rules(&self) -> Vec<(i64, String, String, String, i64, i64)> {
+        call!(self, get_category_rules(), |db: &Db| db.get_category_rules())
+    }
+
+    pub async fn set_category_rule(
+        &self,
+        category: &str,
+        field: &str,
+        pattern: &str,
+        is_regex: i64,
+        priority: i64,
+    ) -> i64 {
+        call!(
+            self,
+            set_category_rule(category, field, pattern, is_regex, priority),
+            |db: &Db| db.set_category_rule(category, field, pattern, is_regex, priority)
+        )
+    }
+
+    pub async fn remove_category_rule(&self, id: i64) {
+        call!(self, remove_category_rule(id), |db: &Db| db.remove_category_rule(id))
+    }
+
+
 
     pub async fn set_goal(&self, target: &str, kind: &str, minutes: i64, direction: &str) {
         call!(self, set_goal(target, kind, minutes, direction), |db: &Db| {

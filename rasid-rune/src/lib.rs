@@ -125,6 +125,11 @@ pub struct State {
     pub goal_minutes: TextEdit,
     pub goal_kind: String,
     pub goal_direction: String,
+    pub rule_category: TextEdit,
+    pub rule_pattern: TextEdit,
+    pub rule_priority: TextEdit,
+    pub rule_field: String,
+    pub rule_regex: bool,
     pub review_note_edit: TextEdit,
     pub review_note_loaded: String,
     pub backup_path: TextEdit,
@@ -175,6 +180,11 @@ impl Default for State {
             goal_minutes: TextEdit::default(),
             goal_kind: "category".into(),
             goal_direction: "max".into(),
+            rule_category: TextEdit::default(),
+            rule_pattern: TextEdit::default(),
+            rule_priority: TextEdit::default(),
+            rule_field: "title".into(),
+            rule_regex: false,
             review_note_edit: TextEdit::default(),
             review_note_loaded: String::new(),
             backup_path: TextEdit::default(),
@@ -459,6 +469,45 @@ impl State {
         self.snapshot.goal_progress.retain(|g| g.goal.target != target);
         self.mutate(Command::RemoveGoal(target.to_string()));
         self.refresh();
+    }
+
+    pub fn add_category_rule(&mut self) {
+        let category = self.rule_category.text.trim().to_string();
+        let pattern = self.rule_pattern.text.trim().to_string();
+        if category.is_empty() || pattern.is_empty() {
+            return;
+        }
+        let priority = self.rule_priority.text.trim().parse::<i64>().unwrap_or(0);
+        let is_regex = if self.rule_regex { 1 } else { 0 };
+        let id = -(self.snapshot.category_rules.len() as i64) - 1;
+        self.snapshot.category_rules.push((
+            id,
+            category.clone(),
+            self.rule_field.clone(),
+            pattern.clone(),
+            is_regex,
+            priority,
+        ));
+        self.mutate(Command::SetCategoryRule(
+            category,
+            self.rule_field.clone(),
+            pattern,
+            is_regex,
+            priority,
+        ));
+        self.rule_pattern.replace_text("");
+        self.refresh();
+    }
+
+    pub fn remove_category_rule(&mut self, id: i64) {
+        self.snapshot.category_rules.retain(|(rid, ..)| *rid != id);
+        self.mutate(Command::RemoveCategoryRule(id));
+        self.refresh();
+    }
+
+    pub fn set_idle_threshold(&mut self, seconds: i64) {
+        self.snapshot.idle_threshold_seconds = seconds;
+        self.mutate(Command::SetIdleThreshold(seconds));
     }
 
     pub fn save_review_note(&mut self) {
@@ -1103,6 +1152,20 @@ mod tests {
             "sched-day-cat-1-0",
             "sched-start-cat-1",
             "sched-end-cat-1",
+            "settings-rules",
+            "rule-category",
+            "rule-pattern",
+            "rule-priority",
+            "rule-field-app",
+            "rule-field-site",
+            "rule-field-title",
+            "rule-regex",
+            "rule-add",
+            "rule-row-1",
+            "rule-remove-1",
+            "idle-300",
+            "idle-600",
+            "idle-900",
         ] {
             assert!(rt.find(key).is_some(), "missing settings key {key}");
         }

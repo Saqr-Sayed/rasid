@@ -148,6 +148,7 @@ mod tests {
             event_type: "app".into(),
             start_time: start,
             duration: Some(dur),
+            detail: String::new(),
         }
     }
 

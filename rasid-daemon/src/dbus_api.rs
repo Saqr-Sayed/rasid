@@ -106,6 +106,26 @@ impl ActivityTracker {
         self.db.set_limit_snooze(target, until);
     }
 
+    async fn get_category_rules(&self) -> Vec<(i64, String, String, String, i64, i64)> {
+        self.db.get_category_rules()
+    }
+
+    async fn set_category_rule(
+        &self,
+        category: &str,
+        field: &str,
+        pattern: &str,
+        is_regex: i64,
+        priority: i64,
+    ) -> i64 {
+        self.db
+            .set_category_rule(category, field, pattern, is_regex, priority)
+    }
+
+    async fn remove_category_rule(&self, id: i64) {
+        self.db.remove_category_rule(id);
+    }
+
     async fn get_goals(&self) -> Vec<(String, String, i64, String)> {
         self.db.get_goals()
     }

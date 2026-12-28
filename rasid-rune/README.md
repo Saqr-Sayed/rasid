@@ -19,7 +19,9 @@ range CSV export, confirmed restore with sidecar copy, retention pruning, and
 maintenance error feedback. An unreadable database shows a storage-error banner
 instead of crashing the UI.
 
-Desktop integration: over-limit desktop notifications throttled to once per 10
+Discovery: 7×24 activity heatmap, idle/away detection, keyword/regex auto-categorization
+rules, and Arabic/English natural-language timeline search. Desktop integration:
+over-limit desktop notifications throttled to once per 10
 minutes per limit, and a Launch at login toggle in Settings. The daemon keeps
 tracking in the background when the window is closed.
 

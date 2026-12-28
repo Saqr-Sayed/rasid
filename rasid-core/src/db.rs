@@ -237,6 +237,14 @@ impl Db {
                 kind TEXT NOT NULL,
                 target TEXT NOT NULL,
                 PRIMARY KEY (kind, target)
+            );
+            CREATE TABLE IF NOT EXISTS category_rules (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                category TEXT NOT NULL,
+                field TEXT NOT NULL CHECK(field IN ('app','site','title')),
+                pattern TEXT NOT NULL,
+                is_regex INTEGER NOT NULL DEFAULT 0,
+                priority INTEGER NOT NULL DEFAULT 0
             );"
         ).expect("migrate tables");
 
@@ -391,14 +399,57 @@ impl Db {
     }
 
     pub fn search(&self, q: &str) -> Vec<LogEntry> {
+        let parsed = crate::search::parse(q);
+        let text = parsed.text.trim().to_string();
+        let mut where_parts: Vec<String> = Vec::new();
+        let mut args: Vec<rusqlite::types::Value> = Vec::new();
+        if !text.is_empty() {
+            where_parts.push("(window_title LIKE ? OR app_name LIKE ?)".to_string());
+            let pat = format!("%{}%", text);
+            args.push(pat.clone().into());
+            args.push(pat.into());
+        }
+        if let Some(app) = parsed.app {
+            where_parts.push("(LOWER(app_name) LIKE ? OR LOWER(friendly_name) LIKE ?)".to_string());
+            let pat = format!("%{}%", app.to_lowercase());
+            args.push(pat.clone().into());
+            args.push(pat.into());
+        }
+        if let Some(site) = parsed.site {
+            where_parts.push("LOWER(site) LIKE ?".to_string());
+            args.push(format!("%{}%", site.to_lowercase()).into());
+        }
+        if let Some(category) = parsed.category {
+            where_parts.push("LOWER(category) LIKE ?".to_string());
+            args.push(format!("%{}%", category.to_lowercase()).into());
+        }
+        if let Some(from) = parsed.from {
+            where_parts.push("start_time >= ?".to_string());
+            args.push(from.into());
+        }
+        if let Some(to) = parsed.to {
+            where_parts.push("start_time <= ?".to_string());
+            args.push(to.into());
+        }
+        if where_parts.is_empty() {
+            return Vec::new();
+        }
+        let sql = format!(
+            "SELECT {} FROM activity_logs WHERE {} ORDER BY start_time DESC LIMIT 100",
+            Self::LOG_COLS,
+            where_parts.join(" AND ")
+        );
         let conn = self.conn.lock().unwrap();
-        let p = format!("%{}%", q);
-        let sql = format!("SELECT {} FROM activity_logs WHERE window_title LIKE ?1 OR app_name LIKE ?1 ORDER BY start_time DESC LIMIT 100", Self::LOG_COLS);
-        let mut stmt = conn.prepare(&sql).unwrap();
-        stmt.query_map(params![p], Self::row_to_entry).unwrap()
-            .filter_map(|r| r.ok()).collect()
+        let mut stmt = match conn.prepare(&sql) {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
+        let rows: Vec<LogEntry> = match stmt.query_map(rusqlite::params_from_iter(args.iter()), Self::row_to_entry) {
+            Ok(iter) => iter.filter_map(|r| r.ok()).collect(),
+            Err(_) => Vec::new(),
+        };
+        rows
     }
-
     pub fn get_report(&self, from: i64, to: i64, group_by: &str) -> Vec<(String, i64)> {
         let col = match group_by {
             "app" => "friendly_name",
@@ -717,7 +768,7 @@ impl Db {
         let required_tables = [
             "activity_logs", "name_overrides", "limits", "goals", "settings",
             "custom_categories", "categories", "category_members", "ignored",
-            "site_overrides", "series_overrides", "archived",
+            "site_overrides", "series_overrides", "archived", "category_rules",
         ];
         for table in required_tables {
             let exists: i64 = check_conn
@@ -763,6 +814,7 @@ impl Db {
             DELETE FROM site_overrides;
             DELETE FROM series_overrides;
             DELETE FROM archived;
+                DELETE FROM category_rules;
             INSERT INTO activity_logs(id,event_type,app_name,window_title,start_time,end_time,duration,friendly_name,site,site_friendly,category,series,episode,detail,media_kind)
                 SELECT id,event_type,app_name,window_title,start_time,end_time,duration,friendly_name,site,site_friendly,category,series,episode,detail,media_kind FROM restore_src.activity_logs;
             INSERT INTO name_overrides(app_id,friendly) SELECT app_id,friendly FROM restore_src.name_overrides;
@@ -781,6 +833,8 @@ impl Db {
             INSERT INTO site_overrides(site,friendly) SELECT site,friendly FROM restore_src.site_overrides;
             INSERT INTO series_overrides(pattern,name) SELECT pattern,name FROM restore_src.series_overrides;
             INSERT INTO archived(kind,target) SELECT kind,target FROM restore_src.archived;
+                INSERT INTO category_rules(id,category,field,pattern,is_regex,priority)
+                    SELECT id,category,field,pattern,is_regex,priority FROM restore_src.category_rules;
             COMMIT;
             PRAGMA foreign_keys = ON;";
         if let Err(err) = conn.execute_batch(copy_sql) {
@@ -1271,30 +1325,169 @@ impl Db {
             .filter_map(|r| r.ok()).collect()
     }
 
-    /// أولوية: member app → member site → slug → "أخرى".
     pub fn resolve_category(&self, app: &str, site: &str, slug: &str) -> String {
+        self.resolve_category_with_title(app, site, "", slug)
+    }
+
+    /// Priority: manual app member → manual site member → category rules
+    /// (priority ASC, id ASC) → classifier slug → "أخرى".
+    pub fn resolve_category_with_title(
+        &self,
+        app: &str,
+        site: &str,
+        title: &str,
+        slug: &str,
+    ) -> String {
         let conn = self.conn.lock().unwrap();
         let app_l = app.to_lowercase();
-        let app_hit: Option<String> = conn.prepare(
-            "SELECT c.name FROM category_members m JOIN categories c ON c.id=m.category_id
-             WHERE m.kind='app' AND ?1 <> '' AND INSTR(?1, LOWER(m.target)) > 0
-             ORDER BY LENGTH(m.target) DESC LIMIT 1").unwrap()
-            .query_row(params![&app_l], |r| r.get(0)).ok();
-        if let Some(n) = app_hit { return n; }
+        let app_hit: Option<String> = conn
+            .prepare(
+                "SELECT c.name FROM category_members m JOIN categories c ON c.id=m.category_id
+                 WHERE m.kind='app' AND ?1 <> '' AND INSTR(?1, LOWER(m.target)) > 0
+                 ORDER BY LENGTH(m.target) DESC LIMIT 1",
+            )
+            .ok()
+            .and_then(|mut stmt| stmt.query_row(params![&app_l], |r| r.get(0)).ok());
+        if let Some(n) = app_hit {
+            return n;
+        }
         if !site.trim().is_empty() {
             let s_l = site.trim().to_lowercase();
-            let slug_hit: Option<String> = conn.prepare(
-                "SELECT c.name FROM category_members m JOIN categories c ON c.id=m.category_id
-                 WHERE m.kind='site' AND LOWER(m.target) = ?1 LIMIT 1").unwrap()
-                .query_map(params![&s_l], |r| r.get(0)).unwrap()
-                .find_map(|r| r.ok());
-            if let Some(n) = slug_hit { return n; }
+            let site_hit: Option<String> = conn
+                .prepare(
+                    "SELECT c.name FROM category_members m JOIN categories c ON c.id=m.category_id
+                     WHERE m.kind='site' AND LOWER(m.target) = ?1 LIMIT 1",
+                )
+                .ok()
+                .and_then(|mut stmt| stmt.query_row(params![&s_l], |r| r.get(0)).ok());
+            if let Some(n) = site_hit {
+                return n;
+            }
         }
-        conn.query_row("SELECT name FROM categories WHERE slug=?1 LIMIT 1",
-            params![slug], |r| r.get(0)).unwrap_or_else(|_|
-            conn.query_row("SELECT name FROM categories WHERE slug='other'", [],
-                |r| r.get(0)).unwrap_or_else(|_| "أخرى".to_string()))
+        let rules: Vec<(String, String, String, i64)> = {
+            let mut out = Vec::new();
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT category, field, pattern, is_regex FROM category_rules ORDER BY priority ASC, id ASC",
+            ) {
+                if let Ok(rows) = stmt.query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, i64>(3)?,
+                    ))
+                }) {
+                    for row in rows.flatten() {
+                        out.push(row);
+                    }
+                }
+            }
+            out
+        };
+        let site_l = site.to_lowercase();
+        let title_l = title.to_lowercase();
+        for (category, field, pattern, is_regex) in rules {
+            if category.trim().is_empty() {
+                continue;
+            }
+            let pat_l = pattern.to_lowercase();
+            let hits = if is_regex != 0 {
+                regex::RegexBuilder::new(&pattern)
+                    .case_insensitive(true)
+                    .build()
+                    .map(|re| match field.as_str() {
+                        "app" => re.is_match(&app_l),
+                        "site" => !site_l.is_empty() && re.is_match(&site_l),
+                        _ => re.is_match(title),
+                    })
+                    .unwrap_or(false)
+            } else {
+                match field.as_str() {
+                    "app" => app_l.contains(&pat_l),
+                    "site" => !site_l.is_empty() && site_l.contains(&pat_l),
+                    _ => title_l.contains(&pat_l),
+                }
+            };
+            if hits {
+                return category;
+            }
+        }
+        conn.query_row("SELECT name FROM categories WHERE slug=?1 LIMIT 1", params![slug], |r| r.get(0))
+            .unwrap_or_else(|_| {
+                conn.query_row("SELECT name FROM categories WHERE slug='other'", [], |r| r.get(0))
+                    .unwrap_or_else(|_| "أخرى".to_string())
+            })
     }
+
+    pub fn get_category_rules(&self) -> Vec<(i64, String, String, String, i64, i64)> {
+        let conn = self.conn.lock().unwrap();
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT id, category, field, pattern, is_regex, priority FROM category_rules ORDER BY priority ASC, id ASC",
+        ) else {
+            return Vec::new();
+        };
+        stmt.query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        })
+        .map(|rows| rows.filter_map(|r| r.ok()).collect())
+        .unwrap_or_default()
+    }
+
+    pub fn set_category_rule(
+        &self,
+        category: &str,
+        field: &str,
+        pattern: &str,
+        is_regex: i64,
+        priority: i64,
+    ) -> i64 {
+        if category.trim().is_empty()
+            || pattern.trim().is_empty()
+            || !matches!(field, "app" | "site" | "title")
+        {
+            return 0;
+        }
+        let regex = is_regex != 0;
+        if regex
+            && regex::RegexBuilder::new(pattern)
+                .case_insensitive(true)
+                .build()
+                .is_err()
+        {
+            return 0;
+        }
+        let id = {
+            let conn = self.conn.lock().unwrap();
+            if conn
+                .execute(
+                    "INSERT INTO category_rules(category, field, pattern, is_regex, priority) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![category, field, pattern.trim(), if regex { 1 } else { 0 }, priority],
+                )
+                .is_err()
+            {
+                return 0;
+            }
+            conn.last_insert_rowid()
+        };
+        self.reclassify_all();
+        id
+    }
+
+    pub fn remove_category_rule(&self, id: i64) {
+        {
+            let conn = self.conn.lock().unwrap();
+            conn.execute("DELETE FROM category_rules WHERE id=?1", params![id]).ok();
+        }
+        self.reclassify_all();
+    }
+
 
     pub fn add_category(&self, name: &str, color: &str) -> i64 {
         let name = name.trim();
@@ -1321,6 +1514,7 @@ impl Db {
         conn.execute("UPDATE activity_logs SET category=?1 WHERE category=?2", params![new_name, old]).ok();
         conn.execute("UPDATE limits SET target=?1 WHERE kind='category' AND target=?2", params![new_name, old]).ok();
         conn.execute("UPDATE goals SET target=?1 WHERE kind='category' AND target=?2", params![new_name, old]).ok();
+        conn.execute("UPDATE category_rules SET category=?1 WHERE category=?2", params![new_name, old]).ok();
     }
 
     pub fn set_category_color(&self, id: i64, color: &str) {
@@ -1360,6 +1554,7 @@ impl Db {
         conn.execute("UPDATE activity_logs SET category=?1 WHERE category=?2", params![&other, &old]).ok();
         conn.execute("DELETE FROM limits WHERE kind='category' AND target=?1", params![&old]).ok();
         conn.execute("DELETE FROM goals WHERE kind='category' AND target=?1", params![&old]).ok();
+        conn.execute("DELETE FROM category_rules WHERE category=?1", params![&old]).ok();
         conn.execute("DELETE FROM categories WHERE id=?1", params![id]).ok();
         true
     }
@@ -1376,7 +1571,7 @@ impl Db {
         };
         let mapped: Vec<(i64, String)> = rows.iter().map(|(id, app, title)| {
             let e = crate::classifier::enrich(app, title);
-            (*id, self.resolve_category(app, &e.site, e.category))
+            (*id, self.resolve_category_with_title(app, &e.site, title, e.category))
         }).collect();
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction().unwrap();
@@ -2531,6 +2726,45 @@ mod tests {
         assert!(db.storage_error().is_some());
         assert!(db.get_timeline(0, i64::MAX).is_empty());
         assert!(db.backup_to("/tmp/never-should-be-created.db").is_err());
+        let _ = std::fs::remove_file(&path);
+    }
+    #[test]
+    fn category_rules_precedence_regex_and_reclassify() {
+        let path = std::env::temp_dir().join(format!("rasid-db-rules-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let db = Db::open(&path);
+        let coding = db.add_category("coding", "#123456");
+        assert!(coding > 0);
+        let r1 = db.set_category_rule("coding", "title", "rust", 0, 0);
+        assert!(r1 > 0);
+        let r2 = db.set_category_rule("reading", "title", "^rust.*[0-9]+$", 1, 5);
+        assert!(r2 > 0);
+        assert_eq!(db.resolve_category_with_title("editor", "", "Rust 2024", "productivity"), "coding");
+        let event = LogEvent {
+            event_type: "app",
+            category: "productivity",
+            media_kind: "",
+            friendly: "Editor",
+            site: "",
+            site_friendly: "",
+            series: "",
+            episode: "",
+            app: "editor",
+            title: "Rust 2024",
+        };
+        let id = db.insert_log(&event, 1000);
+        db.close_dangling(2000);
+        db.reclassify_all();
+        let rows = db.get_timeline(0, 3000);
+        assert!(rows.iter().any(|r| r.id == id && r.category == "coding"));
+        db.remove_category_rule(r1);
+        assert_eq!(db.resolve_category_with_title("editor", "", "Rust 2024", "productivity"), "reading");
+        assert_eq!(db.search("cat:reading").len(), 1);
+        db.remove_category_rule(r2);
+        assert!(!db.get_category_rules().iter().any(|r| r.0 == r1 || r.0 == r2));
+        assert_eq!(db.search("app:editor").len(), 1);
+        assert_eq!(db.search("rust").len(), 1);
+        assert_eq!(db.search("cat:تصفح").len(), 1);
         let _ = std::fs::remove_file(&path);
     }
 }

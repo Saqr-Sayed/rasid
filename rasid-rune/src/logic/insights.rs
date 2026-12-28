@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use chrono::{Local, TimeZone, Timelike};
+use chrono::{Datelike, Local, TimeZone, Timelike};
 
 use super::format::event_duration;
 
@@ -14,6 +14,7 @@ pub struct InsightLog {
     pub site_friendly: String,
     pub category: String,
     pub event_type: String,
+    pub detail: String,
     pub start_time: i64,
     pub duration: Option<i64>,
 }
@@ -30,6 +31,8 @@ pub struct Insights {
     pub longest_block: Option<(String, i64)>,
     pub switches: u32,
     pub night_total: i64,
+    pub away_total: i64,
+    pub heatmap: [[i64; 24]; 7],
 }
 
 fn app_label(l: &InsightLog) -> String {
@@ -84,9 +87,17 @@ pub fn compute_insights(logs: &[InsightLog], week_start: i64, now_sec: i64) -> I
     let mut days: HashSet<chrono::NaiveDate> = HashSet::new();
     let mut current: Vec<(&InsightLog, i64, u32)> = Vec::new();
     let mut night_total = 0i64;
+    let mut away_total = 0i64;
+    let mut heatmap = [[0i64; 24]; 7];
 
     for l in logs {
-        if l.event_type == "system" || l.start_time < week_start || l.start_time >= week_end {
+        if l.start_time < week_start || l.start_time >= week_end {
+            continue;
+        }
+        if l.event_type == "system" {
+            if l.detail == "away" {
+                away_total += event_duration(l.start_time, l.duration, now_sec).max(0);
+            }
             continue;
         }
         let secs = event_duration(l.start_time, l.duration, now_sec).max(0);
@@ -94,6 +105,7 @@ pub fn compute_insights(logs: &[InsightLog], week_start: i64, now_sec: i64) -> I
             continue;
         }
         let (hour, date) = local_parts(l.start_time);
+        heatmap[((date.weekday().num_days_from_monday() as usize) + 2) % 7][hour as usize] += secs;
         days.insert(date);
         *apps.entry(app_label(l)).or_default() += secs;
         if !l.site.is_empty() {
@@ -147,6 +159,8 @@ pub fn compute_insights(logs: &[InsightLog], week_start: i64, now_sec: i64) -> I
         longest_block,
         switches,
         night_total,
+        away_total,
+        heatmap,
     }
 }
 
@@ -167,6 +181,7 @@ mod tests {
             site_friendly: site.into(),
             category: cat.into(),
             event_type: "app".into(),
+            detail: String::new(),
             start_time: start,
             duration: Some(dur),
         }
@@ -216,5 +231,27 @@ mod tests {
         assert_eq!(got.week_total, 1200);
         assert_eq!(got.night_total, 1200);
         assert_eq!(got.peak_hour, Some(1));
+    }
+    #[test]
+    fn heatmap_and_away_time_are_computed() {
+        let week_start = ts(2026, 10, 10, 0, 0);
+        let now = ts(2026, 10, 10, 15, 0);
+        let mut logs = vec![log("firefox", "youtube.com", "media", ts(2026, 10, 10, 10, 0), 3600)];
+        logs.push(InsightLog {
+            app_name: String::new(),
+            friendly_name: String::new(),
+            site: String::new(),
+            site_friendly: String::new(),
+            category: String::new(),
+            event_type: "system".into(),
+            start_time: ts(2026, 10, 10, 12, 0),
+            duration: Some(1800),
+            detail: "away".into(),
+        });
+        let ins = compute_insights(&logs, week_start, now);
+        assert_eq!(ins.week_total, 3600);
+        assert_eq!(ins.away_total, 1800);
+        assert_eq!(ins.heatmap[0][10], 3600);
+        assert_eq!(ins.heatmap[0][12], 0);
     }
 }

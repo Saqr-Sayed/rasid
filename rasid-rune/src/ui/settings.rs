@@ -546,6 +546,131 @@ fn categories_section(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
         );
     children.push(add_row);
 
+    let mut field_row = row().gap(2.0).padding(4.0).radius(999.0).fill(p.surface_soft).center_y();
+    for field in ["app", "site", "title"] {
+        let label = t(lang, &format!("settings.rules.field.{field}"));
+        let active = s.rule_field == field;
+        let field_owned = field.to_string();
+        field_row = field_row.child(
+            common::pill(format!("rule-field-{field}"), &label, active, p).on_press(
+                move |s: &mut State| s.rule_field = field_owned.clone(),
+            ),
+        );
+    }
+    let rules_editor = col()
+        .key("settings-rules")
+        .w_full()
+        .padding(12.0)
+        .gap(8.0)
+        .radius(12.0)
+        .fill(p.surface_soft.alpha(0.35))
+        .child(
+            text(t(lang, "settings.rules.title"))
+                .font(common::style(14.0, 800.0))
+                .color(p.ink),
+        )
+        .child(
+            text(t(lang, "settings.rules.hint"))
+                .font(common::style(12.0, 500.0))
+                .color(p.ink_muted)
+                .wrap(),
+        )
+        .child(
+            row()
+                .key("rule-add-row")
+                .w_full()
+                .flex_wrap()
+                .center_y()
+                .gap(6.0)
+                .child(
+                    common::field(&s.rule_category, p, 34.0)
+                        .key("rule-category")
+                        .label(t(lang, "settings.rules.categoryPlaceholder"))
+                        .placeholder(t(lang, "settings.rules.categoryPlaceholder"), p.ink_muted)
+                        .on_edit(|s: &mut State| &mut s.rule_category)
+                        .w(140.0)
+                        .shrink(),
+                )
+                .child(field_row)
+                .child(
+                    common::field(&s.rule_pattern, p, 34.0)
+                        .key("rule-pattern")
+                        .label(t(lang, "settings.rules.patternPlaceholder"))
+                        .placeholder(t(lang, "settings.rules.patternPlaceholder"), p.ink_muted)
+                        .on_edit(|s: &mut State| &mut s.rule_pattern)
+                        .w(180.0)
+                        .shrink(),
+                )
+                .child(
+                    common::pill("rule-regex", &t(lang, "settings.rules.regex"), s.rule_regex, p)
+                        .on_press(|s: &mut State| s.rule_regex = !s.rule_regex),
+                )
+                .child(
+                    common::field(&s.rule_priority, p, 34.0)
+                        .key("rule-priority")
+                        .label(t(lang, "settings.rules.priorityPlaceholder"))
+                        .placeholder("0", p.ink_muted)
+                        .on_edit(|s: &mut State| &mut s.rule_priority)
+                        .w(76.0)
+                        .shrink(),
+                )
+                .child(
+                    common::primary_button("rule-add", &t(lang, "settings.rules.add"), p)
+                        .on_press(|s: &mut State| s.add_category_rule()),
+                ),
+        );
+    let mut rules_editor = rules_editor;
+    if s.snapshot.category_rules.is_empty() {
+        rules_editor = rules_editor.child(
+            text(t(lang, "settings.rules.empty"))
+                .key("rules-empty")
+                .font(common::style(12.0, 500.0))
+                .color(p.ink_muted),
+        );
+    } else {
+        for (id, category, field, pattern, is_regex, priority) in &s.snapshot.category_rules {
+            let summary = tf(
+                lang,
+                "settings.rules.summary",
+                &[
+                    ("category", category),
+                    ("field", field),
+                    ("pattern", pattern),
+                    ("priority", &priority.to_string()),
+                    ("mode", if *is_regex != 0 { "regex" } else { "keyword" }),
+                ],
+            );
+            let id_c = *id;
+            rules_editor = rules_editor.child(
+                row()
+                    .key(format!("rule-row-{id}"))
+                    .w_full()
+                    .center_y()
+                    .gap(8.0)
+                    .padding(6.0)
+                    .radius(8.0)
+                    .fill(p.surface)
+                    .child(
+                        text(summary)
+                            .font(common::style(12.5, 600.0))
+                            .color(p.ink)
+                            .grow(1.0)
+                            .wrap(),
+                    )
+                    .child(
+                        common::text_button(
+                            format!("rule-remove-{id}"),
+                            &t(lang, "settings.rules.remove"),
+                            p,
+                            true,
+                        )
+                        .on_press(move |s: &mut State| s.remove_category_rule(id_c)),
+                    ),
+            );
+        }
+    }
+    children.push(rules_editor);
+
     if s.snapshot.categories.is_empty() {
         children.push(
             text(t(lang, "settings.categories.empty"))
@@ -1499,6 +1624,34 @@ pub fn page(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
                     .color(p.ink_muted),
             )
             .child(focus_group);
+        let mut idle_group = row()
+            .key("idle-duration-group")
+            .gap(2.0)
+            .padding(4.0)
+            .radius(999.0)
+            .fill(p.surface_soft)
+            .center_y();
+        for seconds in [300i64, 600, 900] {
+            let label = tf(lang, "settings.idle.minutes", &[("n", &(seconds / 60).to_string())]);
+            idle_group = idle_group.child(
+                common::pill(
+                    format!("idle-{seconds}"),
+                    &label,
+                    s.snapshot.idle_threshold_seconds == seconds,
+                    p,
+                )
+                .on_press(move |s: &mut State| s.set_idle_threshold(seconds)),
+            );
+        }
+        let idle_col = col()
+            .key("settings-idle-col")
+            .gap(6.0)
+            .child(
+                text(t(lang, "settings.idle.label"))
+                    .font(common::style(13.0, 700.0))
+                    .color(p.ink_muted),
+            )
+            .child(idle_group);
         let mut general_row = row()
             .key("settings-general-row")
             .w_full()
@@ -1507,7 +1660,8 @@ pub fn page(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
             .items_start()
             .child(language_col)
             .child(theme_col)
-            .child(focus_col);
+            .child(focus_col)
+            .child(idle_col);
         if let Some(startup_col) = startup_col {
             general_row = general_row.child(startup_col);
         }

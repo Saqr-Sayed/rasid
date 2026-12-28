@@ -45,4 +45,16 @@ impl WindowSource for GnomeBackend {
             Err(_) => (String::new(), String::new()),
         }
     }
+    fn idle_seconds(&mut self) -> Option<u64> {
+        let reply = self.conn.call_method(
+            Some(zbus::names::BusName::from_static_str("org.gnome.Mutter.IdleMonitor").unwrap()),
+            "/org/gnome/Mutter/IdleMonitor/Core",
+            Some(zbus::names::InterfaceName::from_static_str("org.gnome.Mutter.IdleMonitor").unwrap()),
+            "GetIdletime",
+            &(),
+        ).ok()?;
+        let ms: u64 = reply.body().deserialize().ok()?;
+        Some(ms / 1000)
+    }
+
 }

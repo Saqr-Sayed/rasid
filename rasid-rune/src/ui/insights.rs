@@ -61,6 +61,68 @@ fn option_value(pair: &Option<(String, i64)>, lang: Lang) -> (String, Option<Str
 }
 
 
+
+fn heatmap_section(s: &crate::State, p: Palette, lang: Lang) -> El {
+    let Some(ins) = s.snapshot.insights.as_ref() else {
+        return col();
+    };
+    let max = ins
+        .heatmap
+        .iter()
+        .flat_map(|row| row.iter())
+        .copied()
+        .max()
+        .unwrap_or(0);
+    let mut grid = col()
+        .key("insights-heatmap")
+        .w_full()
+        .gap(10.0)
+        .child(
+            text(t(lang, "insights.heatmap"))
+                .font(common::style(15.0, 800.0))
+                .color(p.ink),
+        );
+    let mut rows = col().w_full().gap(4.0);
+    for d in 0..7u32 {
+        let mut row_cells = row().gap(3.0).center_y();
+        row_cells = row_cells.child(
+            text(t(lang, &format!("weekdays.short.{d}")))
+                .font(common::style(11.0, 700.0))
+                .color(p.ink_muted)
+                .w(34.0),
+        );
+        for h in 0..24usize {
+            let secs = ins.heatmap[d as usize][h];
+            let alpha = if max > 0 {
+                0.08 + 0.87 * (secs as f32 / max as f32)
+            } else {
+                0.0
+            };
+            let label = tf(
+                lang,
+                "insights.heatCell",
+                &[
+                    ("day", &t(lang, &format!("weekdays.short.{d}"))),
+                    ("hour", &format!("{h:02}:00")),
+                    ("duration", &format_duration(Some(secs))),
+                ],
+            );
+            row_cells = row_cells.child(
+                el()
+                    .key(format!("heat-{d}-{h}"))
+                    .role("img")
+                    .label(label)
+                    .size(14.0, 14.0)
+                    .radius(3.0)
+                    .fill(if secs > 0 { p.accent.alpha(alpha) } else { p.track.alpha(0.5) }),
+            );
+        }
+        rows = rows.child(row_cells);
+    }
+    grid = grid.child(rows);
+    grid
+}
+
 fn goal_cards(s: &crate::State, p: Palette, lang: Lang) -> El {
     let col_goals = col()
         .key("insights-goals")
@@ -442,6 +504,14 @@ pub fn page(s: &crate::State, p: Palette, lang: Lang) -> El {
             None,
             p.info,
             p,
+        ))
+        .child(stat_card(
+            "insight-away",
+            t(lang, "insights.away"),
+            format_duration(Some(ins.away_total.max(0))),
+            None,
+            p.accent_2,
+            p,
         ));
 
     common::panel(p)
@@ -460,6 +530,7 @@ pub fn page(s: &crate::State, p: Palette, lang: Lang) -> El {
                 .padding(4.0)
                 .child(hero)
                 .child(grid)
+                .child(heatmap_section(s, p, lang))
                 .child(goal_cards(s, p, lang))
                 .child(limit_streak_cards(s, p, lang))
                 .child(review_note_card(s, p, lang)),

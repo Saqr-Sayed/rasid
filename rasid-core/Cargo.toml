@@ -5,6 +5,7 @@ edition = "2021"
 
 [dependencies]
 regex = "1"
+chrono = "0.4"
 rusqlite = { version = "0.31", features = ["bundled"] }
 dirs = "5"
 serde = { version = "1", features = ["derive"] }

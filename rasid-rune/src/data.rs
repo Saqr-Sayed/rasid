@@ -161,6 +161,8 @@ pub struct Snapshot {
     pub goals: Vec<Goal>,
     pub goal_progress: Vec<GoalProgress>,
     pub limit_streaks: Vec<LimitStreak>,
+    pub category_rules: Vec<(i64, String, String, String, i64, i64)>,
+    pub idle_threshold_seconds: i64,
     pub categories: Vec<CategoryInfo>,
     pub members: Vec<(i64, Vec<(String, String)>)>,
     pub known_apps: Vec<(String, String)>,
@@ -201,6 +203,8 @@ impl Snapshot {
             && self.goals == other.goals
             && self.goal_progress == other.goal_progress
             && self.limit_streaks == other.limit_streaks
+            && self.category_rules == other.category_rules
+            && self.idle_threshold_seconds == other.idle_threshold_seconds
             && self.categories == other.categories
             && self.members == other.members
             && self.known_apps == other.known_apps
@@ -264,6 +268,9 @@ pub enum Command {
     RemoveLimit(String),
     SetGoal(String, String, i64, String),
     RemoveGoal(String),
+    SetCategoryRule(String, String, String, i64, i64),
+    RemoveCategoryRule(i64),
+    SetIdleThreshold(i64),
     RenameApp(String, String),
     RevertApp(String),
     RenameSite(String, String),
@@ -319,6 +326,17 @@ impl Command {
                 client.set_goal(&target, &kind, minutes, &direction).await;
             }
             Command::RemoveGoal(target) => client.remove_goal(&target).await,
+            Command::SetCategoryRule(category, field, pattern, is_regex, priority) => {
+                let _ = client
+                    .set_category_rule(&category, &field, &pattern, is_regex, priority)
+                    .await;
+            }
+            Command::RemoveCategoryRule(id) => client.remove_category_rule(id).await,
+            Command::SetIdleThreshold(seconds) => {
+                let _ = client
+                    .set_setting("idle_threshold_seconds", &seconds.to_string())
+                    .await;
+            }
             Command::RenameApp(id, name) => client.set_name_override(&id, &name).await,
             Command::RevertApp(id) => client.remove_name_override(&id).await,
             Command::RenameSite(site, name) => client.set_site_override(&site, &name).await,
@@ -425,6 +443,15 @@ fn month_num(ts: i64) -> u32 {
 }
 
 pub const DEFAULT_FOCUS_MINUTES: i64 = 45;
+pub const DEFAULT_IDLE_SECONDS: i64 = 300;
+
+/// Idle/away threshold stored in settings, clamped to 1–3600 seconds.
+pub fn parse_idle_threshold(raw: Option<&str>) -> i64 {
+    match raw.and_then(|v| v.trim().parse::<i64>().ok()) {
+        Some(v) if (1..=3600).contains(&v) => v,
+        _ => DEFAULT_IDLE_SECONDS,
+    }
+}
 
 /// Focus duration stored in settings; invalid or out-of-range values fall back to 45 minutes.
 pub fn parse_focus_minutes(raw: Option<&str>) -> i64 {
@@ -455,6 +482,7 @@ fn to_insight_log(e: &LogEntry) -> InsightLog {
         event_type: e.event_type.clone(),
         start_time: e.start_time,
         duration: e.duration,
+        detail: e.detail.clone(),
     }
 }
 
@@ -641,6 +669,14 @@ pub async fn fetch_snapshot(
                         Vec::new()
                     }
                 },
+                async {
+                    if spec.settings_open {
+                        client.get_category_rules().await
+                    } else {
+                        Vec::new()
+                    }
+                },
+                client.get_setting("idle_threshold_seconds"),
                 client.get_storage_error(),
                 client.get_setting("retention_months"),
                 async {
@@ -673,7 +709,7 @@ pub async fn fetch_snapshot(
         },
     );
     let (schedule_rows, day, today_extra, week, cur_week, month, now_month, year_new, hist_new, insight_entries) = ranges;
-    let (lang_setting, theme_setting, categories, focus_until_raw, focus_minutes_raw, goal_rows, storage_err_raw, retention_raw, review_note) = meta;
+    let (lang_setting, theme_setting, categories, focus_until_raw, focus_minutes_raw, goal_rows, category_rules, idle_raw, storage_err_raw, retention_raw, review_note) = meta;
     let limits: Vec<LimitRule> = schedule_rows.into_iter().map(LimitRule::from_schedule).collect();
     let goals: Vec<Goal> = goal_rows.into_iter().map(Goal::from_tuple).collect();
     let (report_new, content_new) = analysis;
@@ -886,6 +922,8 @@ pub async fn fetch_snapshot(
         goals,
         goal_progress,
         limit_streaks,
+        category_rules,
+        idle_threshold_seconds: parse_idle_threshold(Some(&idle_raw)),
         categories,
         members: cache.members.clone(),
         known_apps: cache.known_apps.clone(),
@@ -1352,6 +1390,7 @@ pub fn demo_snapshot(lang_en: bool, view: View, period: Period, group: GroupBy) 
             event_type: l.event_type.clone(),
             start_time: l.start_time,
             duration: l.duration,
+            detail: l.detail.clone(),
         })
         .collect();
     let insights = compute_insights(
@@ -1437,6 +1476,8 @@ pub fn demo_snapshot(lang_en: bool, view: View, period: Period, group: GroupBy) 
         goals: demo_goals,
         goal_progress: demo_goal_progress,
         limit_streaks: demo_streaks,
+        category_rules: vec![(1, "reading".into(), "title".into(), "rust".into(), 0, 0)],
+        idle_threshold_seconds: DEFAULT_IDLE_SECONDS,
         categories,
         members,
         known_apps: vec![

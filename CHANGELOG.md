@@ -16,6 +16,9 @@ All notable changes to Rasid, per release (tags `v1`, `v2`, …).
 - Add per-limit weekday/time schedules, 80% approaching-limit warnings, one-hour
   alert snoozing, weekly at-most/at-least goals, and daily limit streaks in
   Insights.
+- Add idle/away detection with configurable threshold, keyword/regex
+  auto-categorization rules, Arabic/English natural-language timeline search,
+  and a 7×24 activity heatmap in Insights.
 - Add data ownership tools: SQLite backup, range CSV export, confirmed restore
   with sidecar backup, optional retention pruning, weekly review notes in
   Insights, and a storage-error banner for unreadable databases.
