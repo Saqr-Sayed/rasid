@@ -106,6 +106,10 @@ impl ActivityTracker {
         self.db.remove_limit(target);
     }
 
+    async fn reset_limit_snoozes(&self) {
+        self.db.reset_limit_snoozes();
+    }
+
     async fn get_limit_schedules(&self) -> Vec<(String, String, i64, i64, i64, i64, i64)> {
         self.db.get_limit_schedules()
     }

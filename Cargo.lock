@@ -1008,6 +1008,7 @@ dependencies = [
 name = "rasid-daemon"
 version = "1.0.0"
 dependencies = [
+ "chrono",
  "dirs",
  "infer",
  "rasid-core",

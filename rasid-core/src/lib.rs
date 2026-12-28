@@ -1,6 +1,7 @@
 pub mod classifier;
 pub mod db;
 pub mod search;
+pub mod summary;
 pub mod tracker;
 pub mod watcher;
 

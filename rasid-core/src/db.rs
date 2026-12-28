@@ -509,6 +509,29 @@ impl Db {
         };
         rows
     }
+    /// Non-system tracked seconds in `[from, to]`.
+    pub fn activity_total(&self, from: i64, to: i64) -> i64 {
+        self.conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT COALESCE(SUM(COALESCE(duration,0)),0) FROM activity_logs
+                 WHERE event_type != 'system' AND start_time>=?1 AND start_time<=?2",
+                params![from, to],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(0)
+    }
+
+    pub fn reset_limit_snoozes(&self) {
+        if let Err(err) = self.conn.lock().unwrap().execute(
+            "UPDATE limits SET snooze_until=0 WHERE snooze_until != 0",
+            [],
+        ) {
+            eprintln!("rasid-db: reset_limit_snoozes failed: {err}");
+        }
+    }
+
     pub fn get_report(&self, from: i64, to: i64, group_by: &str) -> Vec<(String, i64)> {
         let col = match group_by {
             "app" => "friendly_name",
@@ -1741,6 +1764,27 @@ mod tests {
         let path = std::env::temp_dir().join(format!("rasid-{}-{}.db", std::process::id(), name));
         let _ = std::fs::remove_file(&path);
         Db::open(&path)
+    }
+
+    #[test]
+    fn activity_total_and_reset_limit_snoozes() {
+        let db = tmp_db("totals-snooze");
+        let id = db.insert_log(
+            &LogEvent {
+                event_type: "app", category: "productivity", media_kind: "", friendly: "Editor",
+                site: "", site_friendly: "", series: "", episode: "", app: "editor", title: "main.rs",
+            },
+            1000,
+        );
+        db.close_log(id, 1600);
+        db.insert_system_event("boot", "", 1000, Some(2000));
+        assert_eq!(db.activity_total(0, 9999), 600);
+        db.set_limit("editor", "app", 30);
+        db.set_limit_snooze("editor", 9999);
+        assert!(db.get_limits().iter().any(|(t, ..)| t == "editor"));
+        assert_eq!(db.get_limit_schedules()[0].6, 9999);
+        db.reset_limit_snoozes();
+        assert_eq!(db.get_limit_schedules()[0].6, 0);
     }
 
     #[test]

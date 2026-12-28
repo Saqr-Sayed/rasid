@@ -376,6 +376,21 @@ impl State {
         self.mutate(Command::SetTheme(value.to_string()));
     }
 
+    pub fn set_summary_frequency(&mut self, value: &str) {
+        let value = data::normalize_summary_frequency(value);
+        self.snapshot.summary_frequency = value.clone();
+        self.mutate(Command::SetSummaryFrequency(value));
+    }
+
+    pub fn reset_limit_snoozes(&mut self) {
+        for rule in &mut self.snapshot.limits {
+            rule.snooze_until = 0;
+        }
+        self.dismissed_banners.clear();
+        self.mutate(Command::ResetLimitSnoozes);
+        self.refresh();
+    }
+
     pub fn toggle_focus(&mut self) {
         if self.snapshot.focus_active() {
             self.snapshot.focus_until = 0;
@@ -842,6 +857,24 @@ mod tests {
         assert_eq!(rt.state.view, View::Settings);
         press_key(&mut rt, rune::Key::Command(','), rune::Mods::CMD);
         assert_eq!(rt.state.view, View::Overview);
+        assert!(rt.duplicate_keys().is_empty());
+    }
+
+    #[test]
+    fn scheduled_summary_and_limit_reset_controls_work_in_settings() {
+        let mut state = State::default();
+        scene_settings(&mut state);
+        state.snapshot.limits[0].snooze_until = state.snapshot.now + 3600;
+        let mut rt = Runtime::new(state, ui::view, (1400.0, 900.0), Env { system_dark: false, scale: 1.0 });
+        rt.frame(0.0);
+        click(&mut rt, "summary-daily");
+        assert_eq!(rt.state.snapshot.summary_frequency, "daily");
+        click(&mut rt, "summary-weekly");
+        assert_eq!(rt.state.snapshot.summary_frequency, "weekly");
+        click(&mut rt, "summary-off");
+        assert_eq!(rt.state.snapshot.summary_frequency, "off");
+        click(&mut rt, "reset-limit-snoozes");
+        assert!(rt.state.snapshot.limits.iter().all(|r| r.snooze_until == 0));
         assert!(rt.duplicate_keys().is_empty());
     }
 

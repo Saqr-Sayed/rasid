@@ -27,6 +27,7 @@ Everything stays in a single SQLite file on your computer. No account, no cloud,
 - Daily limits per app, site, or category with optional weekday and time-of-day windows, an 80% approaching-limit warning, a one-hour snooze on alerts, and notifications throttled per limit.
 - Categories, custom names, archive and ignore lists — all editable from Settings.
 - Arabic and English interfaces with localized Arabic plurals and digits, light/dark/system/high-contrast themes, and a launch-at-login toggle.
+- Scheduled daily (21:00) or weekly (Friday 21:00) desktop summaries with top app and category, plus a one-click reset for snoozed limit alerts in Settings.
 - Full keyboard shortcuts: `Ctrl+1..4` switch views, `Ctrl+,` toggles Settings, `F` starts/stops Focus, and `Esc` closes Settings, with shortcut hints in Settings.
 
 Closing the window closes only the interface; the background daemon keeps collecting activity.

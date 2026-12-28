@@ -52,6 +52,8 @@ fn segmented(
             common::pill(key.clone(), label, active, p).on_press(move |s: &mut State| {
                 if prefix.starts_with("lang") {
                     s.set_lang(&value_owned);
+                } else if prefix.starts_with("summary") {
+                    s.set_summary_frequency(&value_owned);
                 } else {
                     s.set_theme(&value_owned);
                 }
@@ -1555,6 +1557,20 @@ pub fn page(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
                     .color(p.ink_muted),
             )
             .child(segmented("theme", &theme_options, &s.theme_setting, p));
+        let summary_options = [
+            ("off", t(lang, "settings.summary.off")),
+            ("daily", t(lang, "settings.summary.daily")),
+            ("weekly", t(lang, "settings.summary.weekly")),
+        ];
+        let summary_col = col()
+            .key("settings-summary-col")
+            .gap(6.0)
+            .child(
+                text(t(lang, "settings.summary.label"))
+                    .font(common::style(13.0, 700.0))
+                    .color(p.ink_muted),
+            )
+            .child(segmented("summary", &summary_options, &s.snapshot.summary_frequency, p));
         let startup_col = s.snapshot.login_item_supported.then(|| {
             let on = s.snapshot.login_item_enabled;
             let toggle = el()
@@ -1664,6 +1680,7 @@ pub fn page(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
             .items_start()
             .child(language_col)
             .child(theme_col)
+            .child(summary_col)
             .child(focus_col)
             .child(idle_col);
         if let Some(startup_col) = startup_col {
@@ -1702,11 +1719,30 @@ pub fn page(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
                     ),
             );
         }
+        let reset_row = row()
+            .key("settings-limit-reset-row")
+            .w_full()
+            .center_y()
+            .gap(10.0)
+            .child(
+                text(t(lang, "settings.limits.resetLabel"))
+                    .font(common::style(13.0, 700.0))
+                    .color(p.ink_muted),
+            )
+            .child(
+                common::text_button(
+                    "reset-limit-snoozes",
+                    &t(lang, "settings.limits.resetSnoozes"),
+                    p,
+                    false,
+                )
+                .on_press(|s: &mut State| s.reset_limit_snoozes()),
+            );
         section(
             "settings-general",
             p,
             t(lang, "settings.section.general"),
-            vec![general_row, shortcut_row],
+            vec![general_row, reset_row, shortcut_row],
         )
     };
 

@@ -334,5 +334,11 @@
   "settings.limits.used.few": "{used} / {max} دقائق",
   "settings.limits.used.many": "{used} / {max} دقيقة",
   "settings.limits.used.other": "{used} / {max} دقيقة",
-  "insights.activity": "نشاط الأسبوع"
+  "insights.activity": "نشاط الأسبوع",
+  "settings.summary.label": "الملخصات المجدولة",
+  "settings.summary.off": "إيقاف",
+  "settings.summary.daily": "يومي 21:00",
+  "settings.summary.weekly": "أسبوعي الجمعة 21:00",
+  "settings.limits.resetLabel": "تنبيهات الحدود",
+  "settings.limits.resetSnoozes": "إعادة ضبط التأجيل"
 }

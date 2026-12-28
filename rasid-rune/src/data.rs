@@ -156,6 +156,7 @@ pub struct Snapshot {
     pub now: i64,
     pub lang_setting: String,
     pub theme_setting: String,
+    pub summary_frequency: String,
     pub limits: Vec<LimitRule>,
     pub overview: Option<ComputedOverview>,
     pub report: Vec<(String, i64)>,
@@ -199,6 +200,7 @@ impl Snapshot {
     pub fn same_visible_data(&self, other: &Snapshot) -> bool {
         let same = self.lang_setting == other.lang_setting
             && self.theme_setting == other.theme_setting
+            && self.summary_frequency == other.summary_frequency
             && self.limits == other.limits
             && self.overview == other.overview
             && self.report == other.report
@@ -266,6 +268,8 @@ pub enum WorkerMsg {
 pub enum Command {
     SetLang(String),
     SetTheme(String),
+    SetSummaryFrequency(String),
+    ResetLimitSnoozes,
     AddCategory(String, String),
     RenameCategory(i64, String),
     RecolorCategory(i64, String),
@@ -306,6 +310,10 @@ impl Command {
         match self {
             Command::SetLang(v) => client.set_setting("lang", &v).await,
             Command::SetTheme(v) => client.set_setting("theme", &v).await,
+            Command::SetSummaryFrequency(v) => {
+                client.set_setting("summary_frequency", &normalize_summary_frequency(&v)).await;
+            }
+            Command::ResetLimitSnoozes => client.reset_limit_snoozes().await,
             Command::AddCategory(name, color) => {
                 client.add_category(&name, &color).await;
             }
@@ -469,6 +477,14 @@ pub fn parse_focus_minutes(raw: Option<&str>) -> i64 {
         Some(m) if (15..=120).contains(&m) => m,
         _ => DEFAULT_FOCUS_MINUTES,
     }
+}
+
+pub fn normalize_summary_frequency(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "daily" => "daily",
+        "weekly" => "weekly",
+        _ => "off",
+    }.to_string()
 }
 
 pub fn focus_expired(until: i64, now: i64) -> bool {
@@ -695,6 +711,7 @@ pub async fn fetch_snapshot(
             tokio::join!(
                 client.get_setting("lang"),
                 client.get_setting("theme"),
+                client.get_setting("summary_frequency"),
                 client.get_categories(),
                 client.get_setting("focus_until"),
                 client.get_setting("focus_minutes"),
@@ -745,7 +762,7 @@ pub async fn fetch_snapshot(
         },
     );
     let (schedule_rows, day, today_extra, week, cur_week, month, now_month, year_new, hist_new, insight_new) = ranges;
-    let (lang_setting, theme_setting, categories, focus_until_raw, focus_minutes_raw, goal_rows, category_rules, idle_raw, storage_err_raw, retention_raw, review_note) = meta;
+    let (lang_setting, theme_setting, summary_frequency_raw, categories, focus_until_raw, focus_minutes_raw, goal_rows, category_rules, idle_raw, storage_err_raw, retention_raw, review_note) = meta;
     let limits: Vec<LimitRule> = schedule_rows.into_iter().map(LimitRule::from_schedule).collect();
     let goals: Vec<Goal> = goal_rows.into_iter().map(Goal::from_tuple).collect();
     let (report_new, content_new) = analysis;
@@ -954,6 +971,7 @@ pub async fn fetch_snapshot(
         now,
         lang_setting: if lang_setting.is_empty() { "auto".into() } else { lang_setting },
         theme_setting: if theme_setting.is_empty() { "system".into() } else { theme_setting },
+        summary_frequency: normalize_summary_frequency(&summary_frequency_raw),
         limits,
         overview: Some(overview),
         report: cache.report.clone(),
@@ -1521,6 +1539,7 @@ pub fn demo_snapshot(lang_en: bool, view: View, period: Period, group: GroupBy) 
         now,
         lang_setting: if lang_en { "en".into() } else { "ar".into() },
         theme_setting: "system".into(),
+        summary_frequency: "off".into(),
         limits: demo_rules,
         overview: Some(overview),
         report,
@@ -2111,6 +2130,38 @@ mod tests {
         assert_eq!(snap.review_note, "weekly note");
         assert_eq!(snap.retention_months, 6);
         assert!(snap.storage_error.is_none());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn summary_frequency_and_limit_snooze_reset_work() {
+        let path = std::env::temp_dir().join(format!("rasid-rune-summary-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let db = Arc::new(Db::open(&path));
+        let client = DataClient::local(db.clone());
+        let spec = QuerySpec {
+            period: Period::Day,
+            selected_day: 0,
+            week_offset: 0,
+            group: GroupBy::Category,
+            query: String::new(),
+            settings_open: false,
+            analysis_open: false,
+            insights_open: false,
+        };
+        let mut cache = HeavyCache::default();
+        Command::SetLimit("editor".into(), "app".into(), 30).apply(&client).await;
+        Command::SetLimitSnooze("editor".into(), now_secs() + 3600).apply(&client).await;
+        Command::SetSummaryFrequency("daily".into()).apply(&client).await;
+        let snap = fetch_snapshot(&client, &spec, &mut cache).await;
+        assert_eq!(snap.summary_frequency, "daily");
+        assert!(snap.limits.iter().any(|r| r.snooze_until > 0));
+        Command::ResetLimitSnoozes.apply(&client).await;
+        let snap = fetch_snapshot(&client, &spec, &mut cache).await;
+        assert!(snap.limits.iter().all(|r| r.snooze_until == 0));
+        Command::SetSummaryFrequency("bogus".into()).apply(&client).await;
+        let snap = fetch_snapshot(&client, &spec, &mut cache).await;
+        assert_eq!(snap.summary_frequency, "off");
         let _ = std::fs::remove_file(&path);
     }
 

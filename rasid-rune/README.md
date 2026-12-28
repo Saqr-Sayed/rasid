@@ -30,6 +30,9 @@ Accessibility and performance: `Ctrl+1..4` view shortcuts, `Ctrl+,` Settings,
 high-contrast theme, Arabic CLDR pluralization and Arabic-Indic digits, an
 incremental Insights cache keyed by the DB activity revision (no 14-day refetch
 on idle polls), and a startup snapshot benchmark under 200 ms on 100k rows.
+Scheduled daily/weekly summary notifications run from the daemon at 21:00 local
+(daily) or Friday 21:00 (weekly); Settings also has a reset-snoozes control for
+limit alerts.
 
 ## Build and run
 

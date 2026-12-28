@@ -334,5 +334,11 @@
   "settings.limits.used.few": "{used} / {max} min",
   "settings.limits.used.many": "{used} / {max} min",
   "settings.limits.used.other": "{used} / {max} min",
-  "insights.activity": "This week's activity"
+  "insights.activity": "This week's activity",
+  "settings.summary.label": "Scheduled summaries",
+  "settings.summary.off": "Off",
+  "settings.summary.daily": "Daily 21:00",
+  "settings.summary.weekly": "Weekly Fri 21:00",
+  "settings.limits.resetLabel": "Limit alerts",
+  "settings.limits.resetSnoozes": "Reset snoozes"
 }

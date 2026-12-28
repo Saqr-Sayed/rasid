@@ -26,6 +26,8 @@ All notable changes to Rasid, per release (tags `v1`, `v2`, …).
   gets its own closed row and series overrides follow the effective media title.
 - Escape LIKE wildcards in timeline search and match friendly names, sites,
   categories, series, episodes, and system details.
+- Add scheduled daily (21:00) and weekly (Friday 21:00) summary notifications from
+  the daemon, plus a Settings action to reset snoozed limit alerts.
 - Add `scripts/install.sh` for repeatable release installation.
 - Accessibility and performance polish: full keyboard shortcuts with hints,
   high-contrast theme with tested WCAG ratios, Arabic CLDR plurals and

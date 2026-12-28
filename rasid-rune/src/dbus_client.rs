@@ -119,6 +119,7 @@ trait RasidBus {
     async fn get_limit_schedules(&self) -> zbus::Result<Vec<(String, String, i64, i64, i64, i64, i64)>>;
     async fn set_limit_schedule(&self, target: &str, kind: &str, minutes: i64, start_minute: i64, end_minute: i64, days_mask: i64) -> zbus::Result<()>;
     async fn set_limit_snooze(&self, target: &str, until: i64) -> zbus::Result<()>;
+    async fn reset_limit_snoozes(&self) -> zbus::Result<()>;
     async fn get_category_rules(&self) -> zbus::Result<Vec<(i64, String, String, String, i64, i64)>>;
     async fn set_category_rule(
         &self,
@@ -518,6 +519,10 @@ impl DataClient {
     pub async fn remove_limit(&self, target: &str) {
         call!(self, remove_limit(target), |db: &Db| db
             .remove_limit(target))
+    }
+
+    pub async fn reset_limit_snoozes(&self) {
+        call!(self, reset_limit_snoozes(), |db: &Db| db.reset_limit_snoozes())
     }
 
     pub async fn get_limit_schedules(&self) -> Vec<(String, String, i64, i64, i64, i64, i64)> {

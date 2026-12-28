@@ -1,4 +1,4 @@
-mod dbus_api; mod gnome; mod logind; mod mpris; mod systemd;
+mod dbus_api; mod gnome; mod logind; mod mpris; mod summary; mod systemd;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -81,6 +81,7 @@ async fn main() {
     logind::spawn_listener(sys.clone(), shutdown.clone());
 
     watch_files(db.clone());
+    summary::spawn_scheduler(db.clone());
 
     let (_conn, tracker) = dbus_api::serve(db.clone()).await.unwrap();
 
