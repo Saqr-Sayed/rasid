@@ -299,6 +299,8 @@ pub enum Command {
     SetFocusMinutes(i64),
     BackupDatabase(String),
     ExportCsv(String, i64, i64),
+    ExportJson(String, i64, i64),
+    ImportJson(String),
     RestoreDatabase(String, bool),
     SetRetention(i64),
     PruneLogs,
@@ -382,6 +384,8 @@ impl Command {
             }
             Command::BackupDatabase(_)
             | Command::ExportCsv(_, _, _)
+            | Command::ExportJson(_, _, _)
+            | Command::ImportJson(_)
             | Command::RestoreDatabase(_, _)
             | Command::PruneLogs => {}
         }
@@ -1208,6 +1212,22 @@ async fn apply_msg(
                         false,
                         Some(if err.is_empty() { Ok(()) } else { Err(err) }),
                     );
+                }
+                Command::ExportJson(path, from, to) => {
+                    let err = client.export_json(*from, *to, path).await;
+                    return (
+                        false,
+                        Some(if err.is_empty() { Ok(()) } else { Err(err) }),
+                    );
+                }
+                Command::ImportJson(path) => {
+                    let err = client.import_json(path).await;
+                    let result = if err.is_empty() { Ok(()) } else { Err(err) };
+                    if result.is_ok() {
+                        cache.invalidate_settings();
+                        cache.invalidate_data();
+                    }
+                    return (false, Some(result));
                 }
                 Command::RestoreDatabase(path, confirmed) => {
                     let err = client.restore_database(path, *confirmed).await;

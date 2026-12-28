@@ -49,6 +49,14 @@ impl ActivityTracker {
         self.db.export_csv(from, to, path).err().unwrap_or_default()
     }
 
+    async fn export_json(&self, from: i64, to: i64, path: &str) -> String {
+        self.db.export_json(from, to, path).err().unwrap_or_default()
+    }
+
+    async fn import_json(&self, path: &str) -> String {
+        self.db.import_json(path).err().unwrap_or_default()
+    }
+
     async fn restore_database(&self, from_path: &str, confirmed: bool) -> String {
         self.db.restore_from(from_path, confirmed).err().unwrap_or_default()
     }

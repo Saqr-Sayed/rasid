@@ -94,6 +94,8 @@ trait RasidBus {
     async fn get_storage_error(&self) -> zbus::Result<String>;
     async fn backup_database(&self, to_path: &str) -> zbus::Result<String>;
     async fn export_csv(&self, from: i64, to: i64, path: &str) -> zbus::Result<String>;
+    async fn export_json(&self, from: i64, to: i64, path: &str) -> zbus::Result<String>;
+    async fn import_json(&self, path: &str) -> zbus::Result<String>;
     async fn restore_database(&self, from_path: &str, confirmed: bool) -> zbus::Result<String>;
     async fn prune_logs(&self, now: i64) -> zbus::Result<u32>;
     async fn get_status(&self) -> zbus::Result<(bool, i64, String, String)>;
@@ -386,6 +388,20 @@ impl DataClient {
     pub async fn export_csv(&self, from: i64, to: i64, path: &str) -> String {
         call!(self, export_csv(from, to, path), |db: &Db| db
             .export_csv(from, to, path)
+            .err()
+            .unwrap_or_default())
+    }
+
+    pub async fn export_json(&self, from: i64, to: i64, path: &str) -> String {
+        call!(self, export_json(from, to, path), |db: &Db| db
+            .export_json(from, to, path)
+            .err()
+            .unwrap_or_default())
+    }
+
+    pub async fn import_json(&self, path: &str) -> String {
+        call!(self, import_json(path), |db: &Db| db
+            .import_json(path)
             .err()
             .unwrap_or_default())
     }

@@ -3,11 +3,11 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::sync::Mutex;
 use rusqlite::{Connection, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::classifier::{builtin_name, short_name};
 
-#[derive(Debug, Serialize, Clone, PartialEq)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 pub struct LogEntry {
     pub id: i64,
     pub event_type: String,
@@ -23,6 +23,22 @@ pub struct LogEntry {
     pub series: String,
     pub episode: String,
     pub detail: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct JsonReviewNote {
+    pub week: i64,
+    pub note: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct JsonBackup {
+    pub version: u32,
+    pub exported_at: i64,
+    pub from: i64,
+    pub to: i64,
+    pub logs: Vec<LogEntry>,
+    pub review_notes: Vec<JsonReviewNote>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -817,6 +833,132 @@ impl Db {
         }
         harden_file_permissions(target);
         Ok(count)
+    }
+
+    /// Export activity rows and review notes as a portable JSON backup.
+    pub fn export_json(&self, from: i64, to: i64, path: &str) -> Result<usize, String> {
+        self.ensure_healthy()?;
+        let path = path.trim();
+        if path.is_empty() {
+            return Err("export path is empty".into());
+        }
+        let target = Path::new(path);
+        if let Some(parent) = target.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("cannot create export folder: {e}"))?;
+            }
+        }
+        let mut logs = self.get_timeline(from, to);
+        logs.sort_by(|a, b| a.start_time.cmp(&b.start_time).then_with(|| a.id.cmp(&b.id)));
+        let review_notes: Vec<JsonReviewNote> = {
+            let conn = self.conn.lock().unwrap();
+            let mut stmt = conn
+                .prepare("SELECT key, value FROM settings WHERE key LIKE 'review_note:%' ORDER BY key")
+                .map_err(|e| format!("cannot read review notes: {e}"))?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                .map_err(|e| format!("cannot read review notes: {e}"))?;
+            rows.filter_map(|r| r.ok())
+                .filter_map(|(k, note)| {
+                    let week: i64 = k.strip_prefix("review_note:")?.parse().ok()?;
+                    (week >= from && week <= to).then_some(JsonReviewNote { week, note })
+                })
+                .collect()
+        };
+        let count = logs.len() + review_notes.len();
+        let backup = JsonBackup {
+            version: 1,
+            exported_at: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0),
+            from,
+            to,
+            logs,
+            review_notes,
+        };
+        let json = serde_json::to_string_pretty(&backup)
+            .map_err(|e| format!("cannot serialize JSON backup: {e}"))?;
+        std::fs::write(target, json).map_err(|e| format!("export write failed: {e}"))?;
+        harden_file_permissions(target);
+        Ok(count)
+    }
+
+    /// Import a JSON backup without deleting existing data; duplicate rows and
+    /// unchanged review notes are skipped. Returns the number of inserted logs.
+    pub fn import_json(&self, path: &str) -> Result<usize, String> {
+        self.ensure_healthy()?;
+        let path = path.trim();
+        if path.is_empty() {
+            return Err("import path is empty".into());
+        }
+        let raw = std::fs::read_to_string(path).map_err(|e| format!("cannot read import file: {e}"))?;
+        let backup: JsonBackup =
+            serde_json::from_str(&raw).map_err(|e| format!("invalid JSON backup: {e}"))?;
+        if backup.version != 1 {
+            return Err(format!("unsupported JSON backup version: {}", backup.version));
+        }
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction().map_err(|e| format!("cannot start import: {e}"))?;
+        let mut inserted = 0usize;
+        for log in backup.logs {
+            if !matches!(log.event_type.as_str(), "system" | "app" | "media") {
+                continue;
+            }
+            let exists: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM activity_logs
+                     WHERE event_type=?1 AND app_name=?2 AND window_title=?3 AND start_time=?4
+                       AND COALESCE(end_time,-1)=COALESCE(?5,-1)
+                       AND COALESCE(duration,-1)=COALESCE(?6,-1)",
+                    params![
+                        log.event_type,
+                        log.app_name,
+                        log.window_title,
+                        log.start_time,
+                        log.end_time,
+                        log.duration
+                    ],
+                    |r| r.get(0),
+                )
+                .map_err(|e| format!("import lookup failed: {e}"))?;
+            if exists > 0 {
+                continue;
+            }
+            tx.execute(
+                "INSERT INTO activity_logs(event_type,app_name,window_title,start_time,end_time,duration,
+                     friendly_name,site,site_friendly,category,series,episode,detail)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+                params![
+                    log.event_type,
+                    log.app_name,
+                    log.window_title,
+                    log.start_time,
+                    log.end_time,
+                    log.duration,
+                    log.friendly_name,
+                    log.site,
+                    log.site_friendly,
+                    log.category,
+                    log.series,
+                    log.episode,
+                    log.detail
+                ],
+            )
+            .map_err(|e| format!("import insert failed: {e}"))?;
+            inserted += 1;
+        }
+        for note in backup.review_notes {
+            tx.execute(
+                "INSERT INTO settings(key,value) VALUES(?1,?2)
+                 ON CONFLICT(key) DO UPDATE SET value=?2",
+                params![format!("review_note:{}", note.week), note.note],
+            )
+            .map_err(|e| format!("import note failed: {e}"))?;
+        }
+        tx.commit().map_err(|e| format!("import commit failed: {e}"))?;
+        Ok(inserted)
     }
 
     /// Restore from a validated SQLite backup; creates a sidecar backup of the
@@ -1764,6 +1906,38 @@ mod tests {
         let path = std::env::temp_dir().join(format!("rasid-{}-{}.db", std::process::id(), name));
         let _ = std::fs::remove_file(&path);
         Db::open(&path)
+    }
+
+    #[test]
+    fn json_export_import_round_trips_and_skips_duplicates() {
+        let db = tmp_db("json-export-src");
+        let id = db.insert_log(&test_event("firefox", "hello, \"world\""), 9_000);
+        db.close_log(id, 9_060);
+        db.insert_system_event("boot", "System boot", 9_500, Some(9_600));
+        db.set_setting("review_note:9000", "inside note");
+        db.set_setting("review_note:50000", "outside note");
+        let path = std::env::temp_dir().join(format!("rasid-json-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let exported = db.export_json(9_000, 20_000, path.to_str().unwrap()).unwrap();
+        assert_eq!(exported, 3, "2 logs + 1 review note");
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(raw.contains(r#"hello, \"world\""#));
+        assert!(raw.contains("inside note"));
+        assert!(!raw.contains("outside note"));
+
+        let dst_path = std::env::temp_dir().join(format!("rasid-json-dst-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&dst_path);
+        let dst = Db::open(&dst_path);
+        let imported = dst.import_json(path.to_str().unwrap()).unwrap();
+        assert_eq!(imported, 2);
+        let rows = dst.get_timeline(9_000, 9_700);
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().any(|r| r.window_title == "hello, \"world\"" && r.duration == Some(60)));
+        assert_eq!(dst.get_setting("review_note:9000").as_deref(), Some("inside note"));
+        assert_eq!(dst.import_json(path.to_str().unwrap()).unwrap(), 0, "duplicate import is ignored");
+        assert_eq!(dst.get_timeline(9_000, 9_700).len(), 2);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&dst_path);
     }
 
     #[test]

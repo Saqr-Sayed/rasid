@@ -1434,6 +1434,38 @@ fn data_section(s: &State, p: Palette, lang: Lang) -> El {
             .wrap(),
     );
 
+    let json_row = row()
+        .key("data-json-row")
+        .w_full()
+        .flex_wrap()
+        .center_y()
+        .gap(8.0)
+        .child(
+            common::field(&s.json_path, p, 34.0)
+                .key("data-json-path")
+                .label(t(lang, "settings.data.jsonPlaceholder"))
+                .placeholder(t(lang, "settings.data.jsonPlaceholder"), p.ink_muted)
+                .on_edit(|s: &mut State| &mut s.json_path)
+                .grow(1.0)
+                .min_w(220.0),
+        )
+        .child(
+            common::text_button("data-json-export", &t(lang, "settings.data.exportJson"), p, false)
+                .on_press(|s: &mut State| s.export_json()),
+        )
+        .child(
+            common::text_button("data-json-import", &t(lang, "settings.data.importJson"), p, false)
+                .on_press(|s: &mut State| s.import_json()),
+        );
+    children.push(json_row);
+    children.push(
+        text(t(lang, "settings.data.jsonHint"))
+            .key("data-json-hint")
+            .font(common::style(12.0, 500.0))
+            .color(p.ink_muted)
+            .wrap(),
+    );
+
     let mut restore_row = row()
         .key("data-restore-row")
         .w_full()

@@ -340,5 +340,9 @@
   "settings.summary.daily": "يومي 21:00",
   "settings.summary.weekly": "أسبوعي الجمعة 21:00",
   "settings.limits.resetLabel": "تنبيهات الحدود",
-  "settings.limits.resetSnoozes": "إعادة ضبط التأجيل"
+  "settings.limits.resetSnoozes": "إعادة ضبط التأجيل",
+  "settings.data.exportJson": "تصدير JSON",
+  "settings.data.importJson": "استيراد JSON",
+  "settings.data.jsonPlaceholder": "/path/rasid-backup.json",
+  "settings.data.jsonHint": "يستخدم JSON نفس نطاق التاريخ أعلاه؛ والاستيراد يضيف السجلات والملاحظات غير الموجودة دون حذف البيانات الحالية."
 }

@@ -340,5 +340,9 @@
   "settings.summary.daily": "Daily 21:00",
   "settings.summary.weekly": "Weekly Fri 21:00",
   "settings.limits.resetLabel": "Limit alerts",
-  "settings.limits.resetSnoozes": "Reset snoozes"
+  "settings.limits.resetSnoozes": "Reset snoozes",
+  "settings.data.exportJson": "Export JSON",
+  "settings.data.importJson": "Import JSON",
+  "settings.data.jsonPlaceholder": "/path/rasid-backup.json",
+  "settings.data.jsonHint": "JSON uses the same date range above; import adds missing logs and review notes without deleting current data."
 }

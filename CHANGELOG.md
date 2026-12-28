@@ -28,6 +28,8 @@ All notable changes to Rasid, per release (tags `v1`, `v2`, …).
   categories, series, episodes, and system details.
 - Add scheduled daily (21:00) and weekly (Friday 21:00) summary notifications from
   the daemon, plus a Settings action to reset snoozed limit alerts.
+- Add portable JSON backup export and non-destructive deduplicated JSON import
+  alongside SQLite backup/restore and CSV export.
 - Add `scripts/install.sh` for repeatable release installation, `scripts/update.sh`
   for checkout updates, and a GitHub Actions CI workflow (clippy + workspace tests).
 - Accessibility and performance polish: full keyboard shortcuts with hints,

@@ -134,6 +134,7 @@ pub struct State {
     pub review_note_loaded: String,
     pub backup_path: TextEdit,
     pub export_path: TextEdit,
+    pub json_path: TextEdit,
     pub export_from: TextEdit,
     pub export_to: TextEdit,
     pub restore_path: TextEdit,
@@ -189,6 +190,7 @@ impl Default for State {
             review_note_loaded: String::new(),
             backup_path: TextEdit::default(),
             export_path: TextEdit::default(),
+            json_path: TextEdit::default(),
             export_from: TextEdit::default(),
             export_to: TextEdit::default(),
             restore_path: TextEdit::default(),
@@ -539,11 +541,7 @@ impl State {
         }
     }
 
-    pub fn export_csv(&mut self) {
-        let path = self.export_path.text.trim().to_string();
-        if path.is_empty() {
-            return;
-        }
+    fn export_range(&self) -> Option<(i64, i64)> {
         let week = if self.snapshot.week_start > 0 {
             self.snapshot.week_start
         } else {
@@ -554,10 +552,33 @@ impl State {
             let days = dates::days_of_week(0);
             dates::day_range(days[6]).1
         });
-        if to < from {
+        (to >= from).then_some((from, to))
+    }
+
+    pub fn export_csv(&mut self) {
+        let path = self.export_path.text.trim().to_string();
+        if path.is_empty() {
             return;
         }
+        let Some((from, to)) = self.export_range() else { return };
         self.mutate(Command::ExportCsv(path, from, to));
+    }
+
+    pub fn export_json(&mut self) {
+        let path = self.json_path.text.trim().to_string();
+        if path.is_empty() {
+            return;
+        }
+        let Some((from, to)) = self.export_range() else { return };
+        self.mutate(Command::ExportJson(path, from, to));
+    }
+
+    pub fn import_json(&mut self) {
+        let path = self.json_path.text.trim().to_string();
+        if !path.is_empty() {
+            self.mutate(Command::ImportJson(path));
+            self.refresh();
+        }
     }
 
     pub fn prepare_restore(&mut self) {
@@ -1376,6 +1397,10 @@ mod tests {
             "data-export-from",
             "data-export-to",
             "data-export",
+            "data-json-path",
+            "data-json-export",
+            "data-json-import",
+            "data-json-hint",
             "data-restore-path",
             "data-restore",
             "retention-0",
