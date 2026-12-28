@@ -18,7 +18,7 @@ Everything stays in a single SQLite file on your computer. No account, no cloud,
 ## What you get
 
 - A daily, weekly, and monthly overview with averages and a week-by-week rhythm chart.
-- Weekly **Insights**: total time vs last week, top app/site/category, peak hour, longest block, app switches, night usage, goal progress, and consecutive-day limit streaks.
+- Weekly **Insights**: total time vs last week, top app/site/category, peak hour, longest block, app switches, night usage, goal progress, consecutive-day limit streaks, a 7×24 heatmap, and a virtualized weekly activity list.
 - **Weekly goals** for apps, sites, or categories with at-most/at-least targets shown as progress cards in Insights, plus editable weekly review notes exported with your CSV report.
 - **Data ownership**: one-click SQLite backup, range-limited CSV export, two-step confirmed restore from a validated backup (always saving a sidecar backup first), optional 3/6/12-month log retention with manual pruning, and a clear startup banner if the database is unreadable.
 - **Focus sessions** from the toolbar with 25/45/60-minute lengths and a completion notification.
@@ -26,7 +26,8 @@ Everything stays in a single SQLite file on your computer. No account, no cloud,
 - Reports by category, app, site, and series/episode, plus a series tree for shows and films.
 - Daily limits per app, site, or category with optional weekday and time-of-day windows, an 80% approaching-limit warning, a one-hour snooze on alerts, and notifications throttled per limit.
 - Categories, custom names, archive and ignore lists — all editable from Settings.
-- Arabic and English interfaces, light/dark/system themes, and a launch-at-login toggle.
+- Arabic and English interfaces with localized Arabic plurals and digits, light/dark/system/high-contrast themes, and a launch-at-login toggle.
+- Full keyboard shortcuts: `Ctrl+1..4` switch views, `Ctrl+,` toggles Settings, `F` starts/stops Focus, and `Esc` closes Settings, with shortcut hints in Settings.
 
 Closing the window closes only the interface; the background daemon keeps collecting activity.
 

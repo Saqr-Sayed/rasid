@@ -5,7 +5,7 @@ use super::common;
 use crate::data::TimelineRow;
 use crate::i18n::{category_label, event_label, t, tf, Lang};
 use crate::logic::dates;
-use crate::logic::format::{event_duration, format_duration};
+use crate::logic::format::{event_duration, format_duration_lang};
 use crate::logic::overview::ComputedOverview;
 use crate::theme::Palette;
 use crate::{Period, State, View};
@@ -164,9 +164,9 @@ pub fn page(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
     let meta = format!(
         "{} {}  ·  {} {}",
         card2_label,
-        format_duration(Some(ov.card2_total.max(0))),
+        format_duration_lang(lang, Some(ov.card2_total.max(0))),
         card2_avg_label,
-        format_duration(Some(ov.card2_avg.max(0)))
+        format_duration_lang(lang, Some(ov.card2_avg.max(0)))
     );
     let head = row()
         .key("ov-head")
@@ -308,12 +308,12 @@ fn gauge_card(
     let delta = ov.card1_total - ov.card1_avg;
     let delta_color = if delta > 0 { p.positive } else { p.ink_muted };
     let delta_text = if delta == 0 {
-        format!("{} {}", card1_avg_label, format_duration(Some(ov.card1_avg.max(0))))
+        format!("{} {}", card1_avg_label, format_duration_lang(lang, Some(ov.card1_avg.max(0))))
     } else {
         let sign = if delta > 0 { "+" } else { "−" };
         format!(
             "{sign}{} {}",
-            format_duration(Some(delta.abs())),
+            format_duration_lang(lang, Some(delta.abs())),
             t(lang, "overview.vsAverage")
         )
     };
@@ -338,7 +338,7 @@ fn gauge_card(
                                 .color(p.ink_muted),
                         )
                         .child(
-                            text(format_duration(Some(ov.card1_total.max(0))))
+                            text(format_duration_lang(lang, Some(ov.card1_total.max(0))))
                                 .font(common::style(30.0, 900.0))
                                 .color(p.ink),
                         )
@@ -369,7 +369,7 @@ fn gauge_card(
                         .truncate(),
                 )
                 .child(
-                    text(format_duration(Some(*secs)))
+                    text(format_duration_lang(lang, Some(*secs)))
                         .font(common::style(13.0, 700.0))
                         .color(p.ink)
                         .shrink(),
@@ -697,7 +697,7 @@ fn preview_row(
             );
         if let Some(dur) = r.duration {
             line = line.child(
-                text(format_duration(Some(dur.max(0))))
+                text(format_duration_lang(lang, Some(dur.max(0))))
                     .font(common::style(12.5, 600.0))
                     .color(p.ink_muted)
                     .w(68.0)
@@ -723,7 +723,7 @@ fn preview_row(
                     .truncate(),
             )
             .child(
-                text(format_duration(Some(secs)))
+                text(format_duration_lang(lang, Some(secs)))
                     .font(common::style(13.0, 600.0))
                     .color(p.ink_muted)
                     .w(72.0)

@@ -1,8 +1,12 @@
-use rune::{Color, El, ScrollSpec, col, el, row, text};
+use std::borrow::Cow;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+
+use rune::{Color, El, GrowthSpec, ScrollSpec, col, el, row, text};
 
 use super::common;
-use crate::i18n::{category_label, t, tf, Lang};
-use crate::logic::format::format_duration;
+use crate::i18n::{category_label, num, t, t_count, tf, tf_count, Lang};
+use crate::logic::format::{event_duration, format_duration_lang};
 use crate::theme::Palette;
 
 fn stat_card(
@@ -55,7 +59,7 @@ fn stat_card(
 
 fn option_value(pair: &Option<(String, i64)>, lang: Lang) -> (String, Option<String>) {
     match pair {
-        Some((label, secs)) => (label.clone(), Some(format_duration(Some(*secs)))),
+        Some((label, secs)) => (label.clone(), Some(format_duration_lang(lang, Some(*secs)))),
         None => (t(lang, "insights.none"), None),
     }
 }
@@ -103,8 +107,8 @@ fn heatmap_section(s: &crate::State, p: Palette, lang: Lang) -> El {
                 "insights.heatCell",
                 &[
                     ("day", &t(lang, &format!("weekdays.short.{d}"))),
-                    ("hour", &format!("{h:02}:00")),
-                    ("duration", &format_duration(Some(secs))),
+                    ("hour", &format!("{}:{}", if h < 10 && lang == Lang::Ar { format!("٠{h}") } else if lang == Lang::Ar { num(lang, h as i64) } else { format!("{h:02}") }, if lang == Lang::Ar { "٠٠" } else { "00" })),
+                    ("duration", &format_duration_lang(lang, Some(secs))),
                 ],
             );
             row_cells = row_cells.child(
@@ -159,15 +163,11 @@ fn goal_cards(s: &crate::State, p: Palette, lang: Lang) -> El {
         );
         let usage = format!(
             "{} / {}",
-            format_duration(Some(gp.used_secs.max(0))),
-            format_duration(Some(gp.goal.minutes * 60))
+            format_duration_lang(lang, Some(gp.used_secs.max(0))),
+            format_duration_lang(lang, Some(gp.goal.minutes * 60))
         );
         let status = t(lang, if gp.met { "insights.met" } else { "insights.notMet" });
-        let streak = if gp.streak == 1 {
-            crate::i18n::tf(lang, "insights.streakDayOne", &[])
-        } else {
-            crate::i18n::tf(lang, "insights.streakDays", &[("n", &gp.streak.to_string())])
-        };
+        let streak = t_count(lang, "insights.streakDays", gp.streak as i64);
         let bar_color = if gp.met { p.positive } else { p.accent };
         let fill_w = (180.0 * gp.percent as f32 / 100.0).clamp(0.0, 180.0);
         let card = col()
@@ -260,15 +260,12 @@ fn limit_streak_cards(s: &crate::State, p: Palette, lang: Lang) -> El {
         } else {
             item.target.clone()
         };
-        let days = if item.streak == 1 {
-            t(lang, "insights.streakDayOne")
-        } else {
-            crate::i18n::tf(lang, "insights.streakDays", &[("n", &item.streak.to_string())])
-        };
-        let limit = tf(
+        let days = t_count(lang, "insights.streakDays", item.streak as i64);
+        let limit = tf_count(
             lang,
             "insights.limitDaily",
-            &[("minutes", &item.minutes.to_string())],
+            item.minutes,
+            &[("minutes", &num(lang, item.minutes))],
         );
         cards = cards.child(
             col()
@@ -301,6 +298,105 @@ fn limit_streak_cards(s: &crate::State, p: Palette, lang: Lang) -> El {
     col_streaks.child(cards)
 }
 
+
+const ACTIVITY_ROW_ESTIMATE: f32 = 42.0;
+
+fn activity_rows_version(rows: &[crate::data::TimelineRow]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    rows.len().hash(&mut hasher);
+    for row in rows {
+        row.id.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+fn activity_row(
+    s: &crate::State,
+    r: &crate::data::TimelineRow,
+    p: Palette,
+    lang: Lang,
+) -> El {
+    let secs = event_duration(r.start_time, r.duration, s.snapshot.now).max(0);
+    let label = if !r.site.is_empty() {
+        if r.site_friendly.is_empty() { r.site.clone() } else { r.site_friendly.clone() }
+    } else {
+        r.app_label()
+    };
+    row()
+        .w_full()
+        .center_y()
+        .gap(10.0)
+        .py(7.0)
+        .px(8.0)
+        .radius(8.0)
+        .fill(p.surface_soft.alpha(0.35))
+        .child(
+            text(common::clock(r.start_time))
+                .font(common::style(12.0, 600.0))
+                .color(p.ink_muted)
+                .w(50.0)
+                .shrink(),
+        )
+        .child(el().size(7.0, 7.0).radius(4.0).fill(p.accent).shrink())
+        .child(
+            text(label)
+                .font(common::style(13.0, 700.0))
+                .color(p.ink)
+                .shrink(),
+        )
+        .child(
+            text(r.window_title.clone())
+                .font(common::style(12.5, 500.0))
+                .color(p.ink_muted)
+                .grow(1.0)
+                .truncate(),
+        )
+        .child(
+            text(format_duration_lang(lang, Some(secs)))
+                .font(common::style(12.0, 600.0))
+                .color(p.ink_muted)
+                .w(74.0)
+                .shrink(),
+        )
+}
+
+fn activity_section(s: &crate::State, p: Palette, lang: Lang) -> El {
+    if s.snapshot.insight_rows.is_empty() {
+        return col();
+    }
+    let rows = s.snapshot.insight_rows.clone();
+    let version = activity_rows_version(&rows);
+    let list = col()
+        .key("insights-activity-list")
+        .w_full()
+        .gap(3.0)
+        .growth(GrowthSpec::default())
+        .virtual_rows(
+            rows.len(),
+            ACTIVITY_ROW_ESTIMATE,
+            |s: &crate::State, i| Cow::Owned(format!("insight-log-{}", s.snapshot.insight_rows[i].id)),
+            move |s: &crate::State, i| activity_row(s, &s.snapshot.insight_rows[i], p, lang),
+        )
+        .virtual_rows_version(version);
+    col()
+        .key("insights-activity")
+        .w_full()
+        .gap(8.0)
+        .child(
+            text(t(lang, "insights.activity"))
+                .font(common::style(15.0, 800.0))
+                .color(p.ink),
+        )
+        .child(
+            col()
+                .key("insights-activity-scroll")
+                .w_full()
+                .h(280.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec { stick_bottom: false })
+                .child(list),
+        )
+}
 
 fn review_note_card(s: &crate::State, p: Palette, lang: Lang) -> El {
     col()
@@ -379,9 +475,9 @@ pub fn page(s: &crate::State, p: Palette, lang: Lang) -> El {
     let delta_text = if ins.prev_week_total == 0 {
         t(lang, "insights.noPrev")
     } else if delta == 0 {
-        format!("{} {}", t(lang, "insights.prevWeek"), format_duration(Some(ins.prev_week_total)))
+        format!("{} {}", t(lang, "insights.prevWeek"), format_duration_lang(lang, Some(ins.prev_week_total)))
     } else {
-        let d = format_duration(Some(delta.abs()));
+        let d = format_duration_lang(lang, Some(delta.abs()));
         tf(
             lang,
             if delta > 0 { "insights.deltaUp" } else { "insights.deltaDown" },
@@ -410,7 +506,7 @@ pub fn page(s: &crate::State, p: Palette, lang: Lang) -> El {
                 .color(p.ink_muted),
         )
         .child(
-            text(format_duration(Some(ins.week_total.max(0))))
+            text(format_duration_lang(lang, Some(ins.week_total.max(0))))
                 .font(common::style(34.0, 900.0))
                 .color(p.ink),
         )
@@ -423,13 +519,19 @@ pub fn page(s: &crate::State, p: Palette, lang: Lang) -> El {
     let (top_app, app_secs) = option_value(&ins.top_app, lang);
     let (top_site, site_secs) = option_value(&ins.top_site, lang);
     let top_cat = match &ins.top_category {
-        Some((cat, secs)) => (category_label(lang, cat), Some(format_duration(Some(*secs)))),
+        Some((cat, secs)) => (category_label(lang, cat), Some(format_duration_lang(lang, Some(*secs)))),
         None => (t(lang, "insights.none"), None),
     };
     let (longest, longest_secs) = option_value(&ins.longest_block, lang);
     let peak = ins
         .peak_hour
-        .map(|h| format!("{h:02}:00"))
+        .map(|h| {
+            if lang == Lang::Ar {
+                format!("{}:٠٠", if h < 10 { format!("٠{h}") } else { num(lang, h as i64) })
+            } else {
+                format!("{h:02}:00")
+            }
+        })
         .unwrap_or_else(|| t(lang, "insights.none"));
 
     let grid = row()
@@ -440,11 +542,7 @@ pub fn page(s: &crate::State, p: Palette, lang: Lang) -> El {
         .child(stat_card(
             "insight-active-days",
             t(lang, "insights.activeDays"),
-            if ins.active_days == 1 {
-                t(lang, "insights.dayOne")
-            } else {
-                tf(lang, "insights.days", &[("n", &ins.active_days.to_string())])
-            },
+            t_count(lang, "insights.days", ins.active_days as i64),
             None,
             p.info,
             p,
@@ -492,7 +590,7 @@ pub fn page(s: &crate::State, p: Palette, lang: Lang) -> El {
         .child(stat_card(
             "insight-switches",
             t(lang, "insights.switches"),
-            ins.switches.to_string(),
+            num(lang, ins.switches as i64),
             None,
             p.accent_2,
             p,
@@ -500,7 +598,7 @@ pub fn page(s: &crate::State, p: Palette, lang: Lang) -> El {
         .child(stat_card(
             "insight-night",
             t(lang, "insights.night"),
-            format_duration(Some(ins.night_total.max(0))),
+            format_duration_lang(lang, Some(ins.night_total.max(0))),
             None,
             p.info,
             p,
@@ -508,7 +606,7 @@ pub fn page(s: &crate::State, p: Palette, lang: Lang) -> El {
         .child(stat_card(
             "insight-away",
             t(lang, "insights.away"),
-            format_duration(Some(ins.away_total.max(0))),
+            format_duration_lang(lang, Some(ins.away_total.max(0))),
             None,
             p.accent_2,
             p,
@@ -531,6 +629,7 @@ pub fn page(s: &crate::State, p: Palette, lang: Lang) -> El {
                 .child(hero)
                 .child(grid)
                 .child(heatmap_section(s, p, lang))
+                .child(activity_section(s, p, lang))
                 .child(goal_cards(s, p, lang))
                 .child(limit_streak_cards(s, p, lang))
                 .child(review_note_card(s, p, lang)),

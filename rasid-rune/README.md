@@ -7,7 +7,7 @@ database; aggregation and formatting helpers live in `src/logic/`.
 The "Rasid Nocturne" identity leads with a near-black plum canvas, luminous rose
 and apricot/mint/periwinkle accents, a side rail, and a radial time breakdown.
 Cairo is embedded for Arabic/Latin text; the default language is Arabic (RTL),
-with dark/light/system themes and English in Settings.
+with dark/light/system/high-contrast themes and English in Settings.
 
 Features include a weekly **Insights** page (week-over-week totals, top app/site/
 category, peak hour, longest block, switches, night usage, weekly goal progress,
@@ -19,11 +19,17 @@ range CSV export, confirmed restore with sidecar copy, retention pruning, and
 maintenance error feedback. An unreadable database shows a storage-error banner
 instead of crashing the UI.
 
-Discovery: 7×24 activity heatmap, idle/away detection, keyword/regex auto-categorization
-rules, and Arabic/English natural-language timeline search. Desktop integration:
+Discovery: 7×24 activity heatmap, a virtualized weekly activity list, idle/away detection,
+keyword/regex auto-categorization rules, and Arabic/English natural-language timeline search. Desktop integration:
 over-limit desktop notifications throttled to once per 10
 minutes per limit, and a Launch at login toggle in Settings. The daemon keeps
 tracking in the background when the window is closed.
+
+Accessibility and performance: `Ctrl+1..4` view shortcuts, `Ctrl+,` Settings,
+`F` Focus toggle, `Esc` close Settings (with hints in Settings), a WCAG-tested
+high-contrast theme, Arabic CLDR pluralization and Arabic-Indic digits, an
+incremental Insights cache keyed by the DB activity revision (no 14-day refetch
+on idle polls), and a startup snapshot benchmark under 200 ms on 100k rows.
 
 ## Build and run
 

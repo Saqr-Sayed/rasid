@@ -3,9 +3,9 @@ use std::collections::HashMap;
 use rune::{Cursor, El, ScrollSpec, col, el, row, text};
 
 use super::common;
-use crate::i18n::{category_label, t, tf, Lang};
+use crate::i18n::{category_label, t, t_count, Lang};
 use crate::logic::episodes::parse_episode;
-use crate::logic::format::format_duration;
+use crate::logic::format::format_duration_lang;
 use crate::theme::Palette;
 use crate::{GroupBy, State, View};
 
@@ -197,7 +197,7 @@ fn flat_bars(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
             .child(
                 text(format!(
                     "{} · {}%",
-                    format_duration(Some(secs)),
+                    format_duration_lang(lang, Some(secs)),
                     pct
                 ))
                 .font(common::style(13.0, 600.0))
@@ -247,8 +247,8 @@ fn content_tree(s: &State, p: Palette, lang: Lang) -> El {
             .child(
                 text(format!(
                     "{} · {}",
-                    format_duration(Some(total)),
-                    tf(lang, "analysis.section.items", &[("n", &items.len().to_string())])
+                    format_duration_lang(lang, Some(total)),
+                    t_count(lang, "analysis.section.items", items.len() as i64)
                 ))
                 .font(common::style(12.5, 600.0))
                 .color(p.ink_muted),
@@ -298,7 +298,7 @@ fn content_tree(s: &State, p: Palette, lang: Lang) -> El {
                                 .truncate(),
                         )
                         .child(
-                            text(format_duration(Some(item.secs.max(0))))
+                            text(format_duration_lang(lang, Some(item.secs.max(0))))
                                 .font(common::style(13.0, 600.0))
                                 .color(p.ink_muted),
                         ),
@@ -414,20 +414,12 @@ fn series_row(
     head = head
         .child(el().grow(1.0))
         .child(
-            text(tf(
-                lang,
-                if item.episodes.len() == 1 {
-                    "analysis.episodesCount.one"
-                } else {
-                    "analysis.episodesCount.other"
-                },
-                &[("n", &item.episodes.len().to_string())],
-            ))
+            text(t_count(lang, "analysis.episodesCount", item.episodes.len() as i64))
             .font(common::style(12.0, 600.0))
             .color(p.ink_muted),
         )
         .child(
-            text(format_duration(Some(item.secs.max(0))))
+            text(format_duration_lang(lang, Some(item.secs.max(0))))
                 .font(common::style(13.0, 700.0))
                 .color(p.ink),
         );
@@ -462,7 +454,7 @@ fn series_row(
                             .truncate(),
                     )
                     .child(
-                        text(format_duration(Some((*ep_secs).max(0))))
+                        text(format_duration_lang(lang, Some((*ep_secs).max(0))))
                             .font(common::style(12.5, 600.0))
                             .color(p.ink_muted),
                     ),

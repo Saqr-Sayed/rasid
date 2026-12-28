@@ -2,7 +2,7 @@ use rune::{Cursor, Direction, El, ScrollSpec, col, el, row, text, Tx};
 
 use super::common;
 use crate::data::Command;
-use crate::i18n::{category_label, t, tf, Lang};
+use crate::i18n::{category_label, num, t, t_count, tf, tf_count, Lang};
 use crate::logic::limits::{format_time_minute, parse_time_minute};
 use crate::theme::{parse_hex, Palette};
 use crate::{ListsTab, State};
@@ -460,13 +460,14 @@ fn goals_section(s: &State, p: Palette, lang: Lang) -> El {
             };
             let kind_label = t(lang, &format!("settings.goals.kind.{}", goal.kind));
             let dir_label = t(lang, &format!("settings.goals.direction.{}", goal.direction));
-            let summary = tf(
+            let summary = tf_count(
                 lang,
                 "settings.goals.summary",
+                goal.minutes,
                 &[
                     ("kind", &kind_label),
                     ("target", &label),
-                    ("minutes", &goal.minutes.to_string()),
+                    ("minutes", &num(lang, goal.minutes)),
                     ("direction", &dir_label),
                 ],
             );
@@ -811,10 +812,11 @@ fn categories_section(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
         if let Some(max) = limit {
             limit_row = limit_row
                 .child(
-                    text(tf(
+                    text(tf_count(
                         lang,
                         "settings.limits.used",
-                        &[("used", &used.to_string()), ("max", &max.to_string())],
+                        max,
+                        &[("used", &num(lang, used)), ("max", &num(lang, max))],
                     ))
                     .font(common::style(12.5, if used > max { 700.0 } else { 500.0 }))
                     .color(if used > max { p.danger } else { p.ink_muted }),
@@ -1129,10 +1131,11 @@ fn list_row(
     if let Some(max) = limit {
         actions2 = actions2
             .child(
-                text(tf(
+                text(tf_count(
                     lang,
                     "settings.limits.used",
-                    &[("used", &used.to_string()), ("max", &max.to_string())],
+                    max,
+                    &[("used", &num(lang, used)), ("max", &num(lang, max))],
                 ))
                 .font(common::style(12.5, if used > max { 700.0 } else { 500.0 }))
                 .color(if used > max { p.danger } else { p.ink_muted }),
@@ -1491,7 +1494,7 @@ fn data_section(s: &State, p: Palette, lang: Lang) -> El {
         let label = if months == 0 {
             t(lang, "settings.data.retention.forever")
         } else {
-            tf(lang, "settings.data.retention.months", &[("n", &months.to_string())])
+            t_count(lang, "settings.data.retention.months", months)
         };
         retention_row = retention_row.child(
             common::pill(
@@ -1532,6 +1535,7 @@ pub fn page(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
             ("system", t(lang, "settings.theme.system")),
             ("light", t(lang, "settings.theme.light")),
             ("dark", t(lang, "settings.theme.dark")),
+            ("contrast", t(lang, "settings.theme.contrast")),
         ];
         let language_col = col()
             .key("settings-lang-col")
@@ -1604,7 +1608,7 @@ pub fn page(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
             .fill(p.surface_soft)
             .center_y();
         for minutes in [25i64, 45, 60] {
-            let label = tf(lang, "focus.minutes", &[("n", &minutes.to_string())]);
+            let label = t_count(lang, "focus.minutes", minutes);
             focus_group = focus_group.child(
                 common::pill(
                     format!("focus-minutes-{minutes}"),
@@ -1632,7 +1636,7 @@ pub fn page(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
             .fill(p.surface_soft)
             .center_y();
         for seconds in [300i64, 600, 900] {
-            let label = tf(lang, "settings.idle.minutes", &[("n", &(seconds / 60).to_string())]);
+            let label = t_count(lang, "settings.idle.minutes", seconds / 60);
             idle_group = idle_group.child(
                 common::pill(
                     format!("idle-{seconds}"),
@@ -1665,11 +1669,44 @@ pub fn page(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
         if let Some(startup_col) = startup_col {
             general_row = general_row.child(startup_col);
         }
+        let mut shortcut_row = row()
+            .key("settings-shortcuts")
+            .w_full()
+            .flex_wrap()
+            .gap(14.0)
+            .items_center()
+            .child(
+                text(t(lang, "settings.shortcuts.title"))
+                    .font(common::style(13.0, 700.0))
+                    .color(p.ink_muted),
+            );
+        for (key, keys, label_key) in [
+            ("shortcut-overview", "Ctrl+1", "shortcuts.overview"),
+            ("shortcut-insights", "Ctrl+2", "shortcuts.insights"),
+            ("shortcut-analysis", "Ctrl+3", "shortcuts.analysis"),
+            ("shortcut-timeline", "Ctrl+4", "shortcuts.timeline"),
+            ("shortcut-settings", "Ctrl+,", "shortcuts.settings"),
+            ("shortcut-focus", "F", "shortcuts.focus"),
+            ("shortcut-close", "Esc", "shortcuts.close"),
+        ] {
+            shortcut_row = shortcut_row.child(
+                row()
+                    .key(key)
+                    .gap(6.0)
+                    .center_y()
+                    .child(common::keycap(keys, p))
+                    .child(
+                        text(t(lang, label_key))
+                            .font(common::style(12.0, 600.0))
+                            .color(p.ink_muted),
+                    ),
+            );
+        }
         section(
             "settings-general",
             p,
             t(lang, "settings.section.general"),
-            vec![general_row],
+            vec![general_row, shortcut_row],
         )
     };
 

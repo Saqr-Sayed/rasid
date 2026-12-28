@@ -6,8 +6,8 @@ use rune::{Color, Cursor, El, GrowthSpec, ScrollSpec, col, el, row, text};
 
 use super::common;
 use crate::data::TimelineRow;
-use crate::i18n::{category_label, event_label, t, tf, Lang};
-use crate::logic::format::{event_duration, format_duration};
+use crate::i18n::{category_label, event_label, t, t_count, tf, Lang};
+use crate::logic::format::{event_duration, format_duration_lang};
 use crate::theme::Palette;
 use crate::State;
 
@@ -80,7 +80,7 @@ fn row_el(
         }
         if let Some(dur) = r.duration {
             line = line.child(
-                text(format_duration(Some(dur.max(0))))
+                text(format_duration_lang(lang, Some(dur.max(0))))
                     .font(common::style(12.5, 600.0))
                     .color(p.ink_muted)
                     .w(74.0)
@@ -116,7 +116,7 @@ fn row_el(
         );
         let secs = event_duration(r.start_time, r.duration, now).max(0);
         line = line.child(
-            text(format_duration(Some(secs)))
+            text(format_duration_lang(lang, Some(secs)))
                 .font(common::style(12.5, 600.0))
                 .color(p.ink_muted)
                 .w(74.0)
@@ -145,7 +145,7 @@ fn row_el(
                     format!(
                         "{}: {}",
                         t(lang, "timeline.duration"),
-                        format_duration(Some(dur.max(0)))
+                        format_duration_lang(lang, Some(dur.max(0)))
                     ),
                     p,
                 ));
@@ -161,7 +161,7 @@ fn row_el(
                     format!(
                         "{}: {}",
                         t(lang, "timeline.duration"),
-                        format_duration(Some(secs))
+                        format_duration_lang(lang, Some(secs))
                     ),
                     p,
                 ))
@@ -211,7 +211,7 @@ pub fn page(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
     } else {
         s.snapshot.logs.len()
     };
-    let count_label = tf(lang, "timeline.eventCount", &[("n", &count.to_string())]);
+    let count_label = t_count(lang, "timeline.eventCount", count as i64);
     let head = row()
         .w_full()
         .center_y()

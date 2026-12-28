@@ -65,6 +65,37 @@ pub fn palette(dark: bool) -> Palette {
     }
 }
 
+
+pub fn palette_for(theme: &str, system_dark: bool) -> Palette {
+    match theme {
+        "dark" => palette(true),
+        "light" => palette(false),
+        "contrast" => high_contrast(),
+        _ => palette(system_dark),
+    }
+}
+
+pub fn high_contrast() -> Palette {
+    Palette {
+        bg: Color::srgb(0x000000),
+        rail: Color::srgb(0x000000),
+        surface: Color::srgb(0x0a0a0a),
+        surface_soft: Color::srgb(0x141414),
+        border: Color::srgb(0x7c7c90),
+        track: Color::srgb(0x3a3a4a),
+        ink: Color::srgb(0xffffff),
+        ink_muted: Color::srgb(0xc9c9d4),
+        accent: Color::srgb(0xff94b3),
+        accent_ink: Color::srgb(0x000000),
+        accent_2: Color::srgb(0xffd3a1),
+        positive: Color::srgb(0x8ff5d0),
+        info: Color::srgb(0xb9c4ff),
+        danger: Color::srgb(0xff8f8f),
+        danger_soft: Color::srgb(0x2b0808),
+        shadow: Color::srgb(0x000000).alpha(0.6),
+    }
+}
+
 /// Built-in category slug for either the English key or its stored Arabic name.
 pub fn builtin_key(name: &str) -> Option<&'static str> {
     match name.trim() {
@@ -146,6 +177,34 @@ pub fn parse_hex(s: &str) -> Option<Color> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn contrast(a: Color, b: Color) -> f32 {
+        let (la, lb) = (a.luminance(), b.luminance());
+        let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    #[test]
+    fn high_contrast_palette_meets_wcag_ratios() {
+        let p = high_contrast();
+        for bg in [p.bg, p.surface, p.surface_soft] {
+            assert!(contrast(p.ink, bg) >= 4.5, "ink on bg");
+            assert!(contrast(p.ink_muted, bg) >= 4.5, "muted on bg");
+            assert!(contrast(p.accent, bg) >= 4.5, "accent on bg");
+            assert!(contrast(p.positive, bg) >= 4.5, "positive on bg");
+            assert!(contrast(p.info, bg) >= 4.5, "info on bg");
+            assert!(contrast(p.danger, bg) >= 4.5, "danger on bg");
+            assert!(contrast(p.accent_2, bg) >= 4.5, "accent_2 on bg");
+            assert!(contrast(p.border, bg) >= 3.0, "border on bg");
+        }
+        assert!(contrast(p.accent_ink, p.accent) >= 4.5);
+        assert_eq!(palette_for("contrast", false).bg, high_contrast().bg);
+        assert_eq!(palette_for("contrast", true).bg, high_contrast().bg);
+        assert_eq!(palette_for("dark", false).bg, palette(true).bg);
+        assert_eq!(palette_for("light", true).bg, palette(false).bg);
+        assert_eq!(palette_for("system", true).bg, palette(true).bg);
+        assert_eq!(palette_for("system", false).bg, palette(false).bg);
+    }
 
     #[test]
     fn custom_and_fallback_category_colors() {

@@ -97,6 +97,8 @@ trait RasidBus {
     async fn restore_database(&self, from_path: &str, confirmed: bool) -> zbus::Result<String>;
     async fn prune_logs(&self, now: i64) -> zbus::Result<u32>;
     async fn get_status(&self) -> zbus::Result<(bool, i64, String, String)>;
+    async fn get_activity_revision(&self) -> zbus::Result<i64>;
+    async fn get_summary_logs(&self, from: i64, to: i64) -> zbus::Result<Vec<(String, String, String, String, i64, i64)>>;
     async fn get_timeline(&self, from: i64, to: i64) -> zbus::Result<Vec<Row>>;
     async fn search(&self, query: &str) -> zbus::Result<Vec<Row>>;
     async fn get_report(
@@ -403,6 +405,47 @@ impl DataClient {
             let (since, app, title) = db.get_status();
             (since > 0, since, app, title)
         })
+    }
+
+    pub async fn activity_revision(&self) -> i64 {
+        call!(self, get_activity_revision(), |db: &Db| db.activity_revision())
+    }
+
+    pub async fn get_summary_logs(&self, from: i64, to: i64) -> Vec<crate::logic::limits::DayLog> {
+        if let Some(conn) = &self.conn {
+            let other = if self.service == DAEMON_SERVICE { LEGACY_SERVICE } else { DAEMON_SERVICE };
+            for service in [self.service, other] {
+                if let Some(proxy) = proxy_on(conn, service).await {
+                    if let Ok(rows) = proxy.get_summary_logs(from, to).await {
+                        return rows
+                            .into_iter()
+                            .map(|(event_type, app_name, category, site, start_time, duration)| {
+                                crate::logic::limits::DayLog {
+                                    event_type,
+                                    app_name,
+                                    category,
+                                    site,
+                                    start_time,
+                                    duration: (duration >= 0).then_some(duration),
+                                }
+                            })
+                            .collect();
+                    }
+                }
+            }
+        }
+        self.local
+            .get_summary_logs(from, to)
+            .into_iter()
+            .map(|l| crate::logic::limits::DayLog {
+                event_type: l.event_type,
+                app_name: l.app_name,
+                category: l.category,
+                site: l.site,
+                start_time: l.start_time,
+                duration: l.duration,
+            })
+            .collect()
     }
 
     pub async fn get_timeline(&self, from: i64, to: i64) -> Vec<LogEntry> {
@@ -831,6 +874,28 @@ mod tests {
         assert!(!c.get_limit_schedules().await.iter().any(|(t, ..)| t == "firefox"));
         assert_eq!(c.get_storage_error().await, "");
         assert_eq!(c.prune_logs(1000).await, 0);
+    }
+
+    #[tokio::test]
+    async fn local_fallback_activity_revision_increments() {
+        let c = tmp_client("revision");
+        let before = c.activity_revision().await;
+        c.local.insert_log(
+            &LogEvent {
+                event_type: "app",
+                category: "productivity",
+                media_kind: "",
+                friendly: "Editor",
+                site: "",
+                site_friendly: "",
+                series: "",
+                episode: "",
+                app: "editor",
+                title: "main.rs",
+            },
+            1000,
+        );
+        assert!(c.activity_revision().await > before);
     }
 
     #[tokio::test]

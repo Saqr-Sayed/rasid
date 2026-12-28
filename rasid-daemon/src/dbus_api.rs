@@ -62,6 +62,18 @@ impl ActivityTracker {
         (since > 0, since, app, title)
     }
 
+    async fn get_activity_revision(&self) -> i64 {
+        self.db.activity_revision()
+    }
+
+    async fn get_summary_logs(&self, from: i64, to: i64) -> Vec<(String, String, String, String, i64, i64)> {
+        self.db
+            .get_summary_logs(from, to)
+            .into_iter()
+            .map(|l| (l.event_type, l.app_name, l.category, l.site, l.start_time, l.duration.unwrap_or(-1)))
+            .collect()
+    }
+
     async fn get_timeline(&self, from: i64, to: i64) -> Vec<Row> {
         self.db.get_timeline(from, to).iter().map(to_row).collect()
     }

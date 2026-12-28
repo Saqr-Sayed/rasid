@@ -63,6 +63,20 @@ pub fn pill(key: impl Into<String>, label: &str, active: bool, p: Palette) -> El
         )
 }
 
+pub fn keycap(keys: &str, p: Palette) -> El {
+    el()
+        .px(7.0)
+        .py(3.0)
+        .radius(6.0)
+        .fill(p.surface_soft)
+        .border(1.0, p.border)
+        .child(
+            text(keys.to_string())
+                .font(style(10.5, 700.0))
+                .color(p.ink_muted),
+        )
+}
+
 pub fn text_button(key: impl Into<String>, label: &str, p: Palette, danger: bool) -> El {
     let key = key.into();
     el()

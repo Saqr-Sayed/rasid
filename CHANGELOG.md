@@ -22,6 +22,11 @@ All notable changes to Rasid, per release (tags `v1`, `v2`, …).
 - Add data ownership tools: SQLite backup, range CSV export, confirmed restore
   with sidecar backup, optional retention pruning, weekly review notes in
   Insights, and a storage-error banner for unreadable databases.
+- Accessibility and performance polish: full keyboard shortcuts with hints,
+  high-contrast theme with tested WCAG ratios, Arabic CLDR plurals and
+  Arabic-Indic digits, incremental Insights caching by activity revision,
+  virtualized Insights activity lists, and a 100k-row startup snapshot budget
+  under 200 ms.
 
 ## v1 — 2026-08-15
 

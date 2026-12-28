@@ -107,6 +107,58 @@ pub fn tf(lang: Lang, key: &str, args: &[(&str, &str)]) -> String {
     s
 }
 
+/// Localized integer digits: Arabic-Indic digits for Arabic, Latin otherwise.
+pub fn num(lang: Lang, n: i64) -> String {
+    let raw = n.to_string();
+    if lang == Lang::Ar {
+        raw.chars()
+            .map(|c| match c {
+                '0'..='9' => char::from_u32('٠' as u32 + (c as u32 - '0' as u32)).unwrap(),
+                other => other,
+            })
+            .collect()
+    } else {
+        raw
+    }
+}
+
+/// CLDR plural category for Arabic and English.
+pub fn plural_form(lang: Lang, n: i64) -> &'static str {
+    let n = n.abs();
+    match lang {
+        Lang::En => if n == 1 { "one" } else { "other" },
+        Lang::Ar => match n {
+            0 => "zero",
+            1 => "one",
+            2 => "two",
+            _ if (3..=10).contains(&(n % 100)) => "few",
+            _ if (11..=99).contains(&(n % 100)) => "many",
+            _ => "other",
+        },
+    }
+}
+
+/// Pluralized string with localized `{n}` and extra placeholders.
+pub fn tf_count(lang: Lang, key_base: &str, n: i64, args: &[(&str, &str)]) -> String {
+    let table = table(lang);
+    let form_key = format!("{key_base}.{}", plural_form(lang, n));
+    let mut s = table
+        .get(&form_key)
+        .or_else(|| table.get(&format!("{key_base}.other")))
+        .cloned()
+        .unwrap_or_else(|| t(lang, key_base));
+    s = s.replace("{n}", &num(lang, n));
+    for (name, value) in args {
+        s = s.replace(&format!("{{{name}}}"), value);
+    }
+    s
+}
+
+/// Pluralized string whose only placeholder is localized `{n}`.
+pub fn t_count(lang: Lang, key_base: &str, n: i64) -> String {
+    tf_count(lang, key_base, n, &[])
+}
+
 /// Display label for a category key (built-in keys map through `category.*`).
 pub fn category_label(lang: Lang, key: &str) -> String {
     if key.is_empty() {
@@ -136,6 +188,45 @@ mod tests {
         assert!(ar.contains("لا نتائج"));
         let en = tf(Lang::En, "analysis.section.items", &[("n", "3")]);
         assert_eq!(en, "3 items");
+    }
+
+    #[test]
+    fn arabic_digits_and_cldr_plurals() {
+        assert_eq!(num(Lang::En, 1234), "1234");
+        assert_eq!(num(Lang::Ar, 0), "٠");
+        assert_eq!(num(Lang::Ar, 1234), "١٢٣٤");
+        assert_eq!(num(Lang::Ar, -5), "-٥");
+        for (n, form) in [
+            (0, "zero"),
+            (1, "one"),
+            (2, "two"),
+            (3, "few"),
+            (10, "few"),
+            (11, "many"),
+            (99, "many"),
+            (100, "other"),
+            (101, "other"),
+            (103, "few"),
+        ] {
+            assert_eq!(plural_form(Lang::Ar, n), form, "Arabic n={n}");
+        }
+        assert_eq!(plural_form(Lang::En, 1), "one");
+        assert_eq!(plural_form(Lang::En, 0), "other");
+        assert_eq!(plural_form(Lang::En, 2), "other");
+        assert_eq!(t_count(Lang::Ar, "insights.days", 1), "يوم واحد");
+        assert_eq!(t_count(Lang::Ar, "insights.days", 2), "يومان");
+        assert_eq!(t_count(Lang::Ar, "insights.days", 3), "٣ أيام");
+        assert_eq!(t_count(Lang::Ar, "insights.days", 11), "١١ يوماً");
+        assert_eq!(t_count(Lang::En, "timeline.eventCount", 1), "1 event");
+        assert_eq!(t_count(Lang::En, "timeline.eventCount", 2), "2 events");
+        assert_eq!(
+            tf_count(Lang::Ar, "insights.limitDaily", 45, &[("minutes", &num(Lang::Ar, 45))]),
+            "الحد اليومي: ٤٥ دقيقة"
+        );
+        assert_eq!(
+            tf_count(Lang::Ar, "insights.limitDaily", 3, &[("minutes", &num(Lang::Ar, 3))]),
+            "الحد اليومي: ٣ دقائق"
+        );
     }
 
     #[test]

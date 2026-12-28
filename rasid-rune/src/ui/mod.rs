@@ -8,17 +8,17 @@ mod timeline;
 use rune::{Color, Cx, Cursor, Direction, El, LineCap, Path, Shape, ShapeGradient, SurfaceFit, canvas, col, el, row, text};
 
 use crate::i18n::{t, tf, Lang};
-use crate::theme::{palette, Palette};
+use crate::theme::{palette_for, Palette};
 use crate::{GroupBy, Period, State, View};
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let lang = s.lang();
     let dark = match s.theme_setting.as_str() {
-        "dark" => true,
+        "dark" | "contrast" => true,
         "light" => false,
         _ => cx.system_dark(),
     };
-    let p = palette(dark);
+    let p = palette_for(&s.theme_setting, cx.system_dark());
     let dir = if lang.is_rtl() { Direction::Rtl } else { Direction::Ltr };
 
     let body: El = match s.view {
@@ -193,6 +193,7 @@ fn rail_button(
     key: &'static str,
     icon_kind: &'static str,
     label: String,
+    shortcut: &'static str,
     active: bool,
     p: Palette,
     on_press: impl Fn(&mut State) + 'static,
@@ -201,6 +202,7 @@ fn rail_button(
         .key(key)
         .role("button")
         .label(label)
+        .shortcut_hint(shortcut)
         .focusable(true)
         .press_on_return()
         .cursor(Cursor::Pointer)
@@ -230,11 +232,11 @@ fn sidebar(s: &State, p: Palette, lang: Lang) -> El {
         .child(mark(s))
         .child(el().size(6.0, 6.0));
 
-    for (view, key, title_key) in [
-        (View::Overview, "nav-overview", "overview.title"),
-        (View::Insights, "nav-insights", "insights.title"),
-        (View::Analysis, "nav-analysis", "analysis.title"),
-        (View::Timeline, "nav-timeline", "timeline.title"),
+    for (view, key, title_key, shortcut) in [
+        (View::Overview, "nav-overview", "overview.title", "Ctrl+1"),
+        (View::Insights, "nav-insights", "insights.title", "Ctrl+2"),
+        (View::Analysis, "nav-analysis", "analysis.title", "Ctrl+3"),
+        (View::Timeline, "nav-timeline", "timeline.title", "Ctrl+4"),
     ] {
         let label = t(lang, title_key);
         rail = rail.child(rail_button(
@@ -246,6 +248,7 @@ fn sidebar(s: &State, p: Palette, lang: Lang) -> El {
                 _ => "timeline",
             },
             label,
+            shortcut,
             s.view == view,
             p,
             move |s: &mut State| s.switch_view(view),
@@ -255,6 +258,7 @@ fn sidebar(s: &State, p: Palette, lang: Lang) -> El {
         "nav-settings",
         "settings",
         t(lang, "settings.title"),
+        "Ctrl+,",
         s.view == View::Settings,
         p,
         |s: &mut State| s.toggle_settings(),
@@ -277,6 +281,7 @@ fn toolbar(s: &State, p: Palette, lang: Lang) -> El {
             .key("settings-back")
             .role("button")
             .label(crate::i18n::t(lang, "settings.back"))
+            .shortcut_hint("Esc")
             .focusable(true)
             .press_on_return()
             .cursor(Cursor::Pointer)
@@ -359,6 +364,7 @@ fn focus_chip(s: &State, p: Palette, lang: Lang) -> El {
         .key("focus-toggle")
         .role("button")
         .label(label.clone())
+        .shortcut_hint("F")
         .focusable(true)
         .press_on_return()
         .cursor(Cursor::Pointer)
@@ -379,7 +385,8 @@ fn focus_chip(s: &State, p: Palette, lang: Lang) -> El {
                     text(label)
                         .font(common::style(12.5, 800.0))
                         .color(if active { p.accent } else { p.ink_muted }),
-                ),
+                )
+                .child(common::keycap("F", p).key("focus-shortcut")),
         )
 }
 

@@ -26,6 +26,16 @@ pub struct LogEntry {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct SummaryLog {
+    pub event_type: String,
+    pub app_name: String,
+    pub category: String,
+    pub site: String,
+    pub start_time: i64,
+    pub duration: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct Category {
     pub id: i64,
     pub name: String,
@@ -294,6 +304,9 @@ impl Db {
         }
         conn.execute("CREATE INDEX IF NOT EXISTS idx_category ON activity_logs(category)", []).ok();
         conn.execute("CREATE INDEX IF NOT EXISTS idx_series ON activity_logs(series)", []).ok();
+        conn.execute_batch(
+            "            CREATE TRIGGER IF NOT EXISTS trg_activity_logs_rev_insert\n            AFTER INSERT ON activity_logs BEGIN\n                INSERT INTO settings(key, value) VALUES('activity_revision', '1')\n                ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);\n            END;\n            DROP TRIGGER IF EXISTS trg_activity_logs_rev_update;\n            CREATE TRIGGER trg_activity_logs_rev_update\n            AFTER UPDATE ON activity_logs\n            WHEN OLD.event_type IS NOT NEW.event_type\n              OR OLD.app_name IS NOT NEW.app_name\n              OR OLD.window_title IS NOT NEW.window_title\n              OR OLD.start_time IS NOT NEW.start_time\n              OR OLD.end_time IS NOT NEW.end_time\n              OR OLD.duration IS NOT NEW.duration\n              OR OLD.friendly_name IS NOT NEW.friendly_name\n              OR OLD.site IS NOT NEW.site\n              OR OLD.site_friendly IS NOT NEW.site_friendly\n              OR OLD.category IS NOT NEW.category\n              OR OLD.series IS NOT NEW.series\n              OR OLD.episode IS NOT NEW.episode\n              OR OLD.detail IS NOT NEW.detail\n              OR OLD.media_kind IS NOT NEW.media_kind\n            BEGIN\n                INSERT INTO settings(key, value) VALUES('activity_revision', '1')\n                ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);\n            END;\n            CREATE TRIGGER IF NOT EXISTS trg_activity_logs_rev_delete\n            AFTER DELETE ON activity_logs BEGIN\n                INSERT INTO settings(key, value) VALUES('activity_revision', '1')\n                ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);\n            END;"
+        ).expect("migrate activity revision triggers");
         drop(conn); // ponytail: حرّر قفل migrate قبل استدعاء دوال تفتح conn بنفسها (std Mutex غير قابل لإعادة الدخول — دون drop سيتجمّد الاختبار)
         let was_seeded = self.seed_if_empty();
         let listening_added = self.seed_missing_builtins();
@@ -379,6 +392,29 @@ impl Db {
             category: r.get(10)?, series: r.get(11)?, episode: r.get(12)?,
             detail: r.get(13)?,
         })
+    }
+
+    /// Lightweight timeline projection for wide-range overview/insights caches.
+    pub fn get_summary_logs(&self, from: i64, to: i64) -> Vec<SummaryLog> {
+        let conn = self.conn.lock().unwrap();
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT event_type,app_name,category,site,start_time,duration
+             FROM activity_logs WHERE start_time>=?1 AND start_time<=?2 ORDER BY start_time DESC",
+        ) else {
+            return Vec::new();
+        };
+        stmt.query_map(params![from, to], |r| {
+            Ok(SummaryLog {
+                event_type: r.get(0)?,
+                app_name: r.get(1)?,
+                category: r.get(2)?,
+                site: r.get(3)?,
+                start_time: r.get(4)?,
+                duration: r.get(5)?,
+            })
+        })
+        .map(|rows| rows.filter_map(|r| r.ok()).collect())
+        .unwrap_or_default()
     }
 
     pub fn get_timeline(&self, from: i64, to: i64) -> Vec<LogEntry> {
@@ -822,7 +858,7 @@ impl Db {
                 SELECT target,kind,daily_minutes,start_minute,end_minute,days_mask,snooze_until FROM restore_src.limits;
             INSERT INTO goals(target,kind,weekly_minutes,direction)
                 SELECT target,kind,weekly_minutes,direction FROM restore_src.goals;
-            INSERT INTO settings(key,value) SELECT key,value FROM restore_src.settings;
+            INSERT OR REPLACE INTO settings(key,value) SELECT key,value FROM restore_src.settings;
             INSERT INTO custom_categories(id,kind,target,display_name)
                 SELECT id,kind,target,display_name FROM restore_src.custom_categories;
             INSERT INTO categories(id,name,slug,color,is_builtin,is_deletable,sort)
@@ -1143,6 +1179,21 @@ impl Db {
                 let disp = self.site_friendly_name(&site);
                 (site, disp)
             }).collect()
+    }
+
+    /// Monotonic counter bumped by activity_logs triggers; drives incremental Insights caching.
+    pub fn activity_revision(&self) -> i64 {
+        self.conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT value FROM settings WHERE key='activity_revision'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .ok()
+            .and_then(|v| v.trim().parse::<i64>().ok())
+            .unwrap_or(0)
     }
 
     pub fn get_setting(&self, key: &str) -> Option<String> {
@@ -1667,6 +1718,49 @@ mod tests {
         let path = std::env::temp_dir().join(format!("rasid-{}-{}.db", std::process::id(), name));
         let _ = std::fs::remove_file(&path);
         Db::open(&path)
+    }
+
+    #[test]
+    fn summary_logs_project_the_timeline_columns() {
+        let db = tmp_db("summary");
+        let id = db.insert_log(
+            &LogEvent {
+                event_type: "app", category: "productivity", media_kind: "", friendly: "Editor",
+                site: "github.com", site_friendly: "GitHub", series: "", episode: "", app: "editor",
+                title: "main.rs",
+            },
+            1000,
+        );
+        db.close_log(id, 1060);
+        let rows = db.get_summary_logs(900, 1100);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].event_type, "app");
+        assert_eq!(rows[0].app_name, "editor");
+        assert_eq!(rows[0].category, "productivity");
+        assert_eq!(rows[0].site, "github.com");
+        assert_eq!(rows[0].start_time, 1000);
+        assert_eq!(rows[0].duration, Some(60));
+        assert!(db.get_summary_logs(1101, 1200).is_empty());
+    }
+
+    #[test]
+    fn activity_revision_tracks_log_changes_but_not_settings() {
+        let db = tmp_db("revision");
+        let start = db.activity_revision();
+        db.set_setting("unrelated", "value");
+        assert_eq!(db.activity_revision(), start);
+        let event = LogEvent {
+            event_type: "app", category: "productivity", media_kind: "", friendly: "Editor",
+            site: "", site_friendly: "", series: "", episode: "", app: "editor", title: "main.rs",
+        };
+        let id = db.insert_log(&event, 1000);
+        let after_insert = db.activity_revision();
+        assert!(after_insert > start);
+        db.close_log(id, 1600);
+        let after_close = db.activity_revision();
+        assert!(after_close > after_insert);
+        db.insert_system_event("boot", "System boot", 2000, Some(2100));
+        assert!(db.activity_revision() > after_close);
     }
 
     #[test] fn migration_preserves_old_rows() {

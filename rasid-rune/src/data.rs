@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::{Datelike, Local, TimeZone};
@@ -117,10 +118,17 @@ pub fn banner_message(lang: Lang, b: &BannerItem) -> String {
         b.label.clone()
     };
     let key = if b.warning { "app.banner.approaching" } else { "app.banner.exceeded" };
-    i18n::tf(
+    let minutes = format!("{:.0}", b.minutes);
+    let localized = if minutes.parse::<i64>().is_ok() {
+        i18n::num(lang, minutes.parse::<i64>().unwrap_or(0))
+    } else {
+        minutes.clone()
+    };
+    i18n::tf_count(
         lang,
         key,
-        &[("target", &target), ("minutes", &format!("{:.0}", b.minutes))],
+        b.minutes.round() as i64,
+        &[("target", &target), ("minutes", &localized)],
     )
 }
 
@@ -174,6 +182,7 @@ pub struct Snapshot {
     pub login_item_enabled: bool,
     pub login_item_supported: bool,
     pub insights: Option<Insights>,
+    pub insight_rows: Arc<Vec<TimelineRow>>,
     pub focus_until: i64,
     pub focus_minutes: i64,
     pub storage_error: Option<String>,
@@ -216,6 +225,7 @@ impl Snapshot {
             && self.login_item_enabled == other.login_item_enabled
             && self.login_item_supported == other.login_item_supported
             && self.insights == other.insights
+            && (Arc::ptr_eq(&self.insight_rows, &other.insight_rows) || self.insight_rows == other.insight_rows)
             && self.focus_until == other.focus_until
             && self.focus_minutes == other.focus_minutes
             && self.storage_error == other.storage_error
@@ -400,7 +410,7 @@ pub fn saved_preferences(db_path: &Path) -> (Option<String>, Option<String>) {
         .filter(|v| !v.is_empty())
     };
     let lang = read("lang").filter(|v| matches!(v.as_str(), "auto" | "ar" | "en"));
-    let theme = read("theme").filter(|v| matches!(v.as_str(), "system" | "light" | "dark"));
+    let theme = read("theme").filter(|v| matches!(v.as_str(), "system" | "light" | "dark" | "contrast"));
     (lang, theme)
 }
 
@@ -519,6 +529,12 @@ pub struct HeavyCache {
     site_overrides: Vec<(String, String)>,
     report: Vec<(String, i64)>,
     content: Vec<(String, String, String, i64)>,
+    insights_loaded: bool,
+    insights_from: i64,
+    insights_to: i64,
+    insights_revision: i64,
+    insights_entries: Vec<LogEntry>,
+    insights_rows: Arc<Vec<TimelineRow>>,
 }
 
 impl HeavyCache {
@@ -530,6 +546,19 @@ impl HeavyCache {
         self.year_loaded = false;
         self.year.clear();
         self.hist.clear();
+        self.insights_loaded = false;
+        self.insights_from = 0;
+        self.insights_to = 0;
+        self.insights_revision = 0;
+        self.insights_entries.clear();
+        self.insights_rows = Arc::new(Vec::new());
+    }
+
+    pub fn needs_insights_refetch(&self, from: i64, to: i64, revision: i64) -> bool {
+        !self.insights_loaded
+            || self.insights_from != from
+            || self.insights_to != to
+            || self.insights_revision != revision
     }
 }
 
@@ -591,6 +620,13 @@ pub async fn fetch_snapshot(
     let need_month = spec.period == Period::Month;
     let need_now_month = spec.period == Period::Week;
     let need_cur_week = spec.week_offset != 0;
+    let insights_revision = if spec.insights_open {
+        client.activity_revision().await
+    } else {
+        0
+    };
+    let need_insights =
+        spec.insights_open && cache.needs_insights_refetch(i_from, i_to, insights_revision);
     let (a_from, a_to) = match spec.period {
         Period::Day => (d_from, d_to),
         Period::Week => (w_from, w_to),
@@ -634,20 +670,20 @@ pub async fn fetch_snapshot(
                 },
                 async {
                     if need_year {
-                        client.get_timeline(y_from, y_to).await
+                        client.get_summary_logs(y_from, y_to).await
                     } else {
                         Vec::new()
                     }
                 },
                 async {
                     if need_hist {
-                        client.get_timeline(h_from, h_to).await
+                        client.get_summary_logs(h_from, h_to).await
                     } else {
                         Vec::new()
                     }
                 },
                 async {
-                    if spec.insights_open {
+                    if need_insights {
                         client.get_timeline(i_from, i_to).await
                     } else {
                         Vec::new()
@@ -708,7 +744,7 @@ pub async fn fetch_snapshot(
             }
         },
     );
-    let (schedule_rows, day, today_extra, week, cur_week, month, now_month, year_new, hist_new, insight_entries) = ranges;
+    let (schedule_rows, day, today_extra, week, cur_week, month, now_month, year_new, hist_new, insight_new) = ranges;
     let (lang_setting, theme_setting, categories, focus_until_raw, focus_minutes_raw, goal_rows, category_rules, idle_raw, storage_err_raw, retention_raw, review_note) = meta;
     let limits: Vec<LimitRule> = schedule_rows.into_iter().map(LimitRule::from_schedule).collect();
     let goals: Vec<Goal> = goal_rows.into_iter().map(Goal::from_tuple).collect();
@@ -716,12 +752,28 @@ pub async fn fetch_snapshot(
     if need_year {
         cache.year_key = y_key;
         cache.year_loaded = true;
-        cache.year = year_new.iter().map(to_day_log).collect();
+        cache.year = year_new;
     }
     if need_hist {
         cache.hist_from = h_from;
         cache.hist_to = h_to;
-        cache.hist = hist_new.iter().map(to_day_log).collect();
+        cache.hist = hist_new;
+    }
+    if need_insights {
+        cache.insights_loaded = true;
+        cache.insights_from = i_from;
+        cache.insights_to = i_to;
+        cache.insights_revision = insights_revision;
+        cache.insights_entries = insight_new;
+        let week_end = week_start + 7 * 86_400;
+        let mut rows: Vec<TimelineRow> = cache
+            .insights_entries
+            .iter()
+            .filter(|e| e.event_type != "system" && e.start_time >= week_start && e.start_time < week_end)
+            .map(TimelineRow::from_entry)
+            .collect();
+        rows.sort_by(|a, b| b.start_time.cmp(&a.start_time).then_with(|| b.id.cmp(&a.id)));
+        cache.insights_rows = Arc::new(rows);
     }
 
     let day_logs: Vec<DayLog> = day.iter().map(to_day_log).collect();
@@ -788,20 +840,12 @@ pub async fn fetch_snapshot(
         Period::Week => OverviewPeriod::Week,
         Period::Month => OverviewPeriod::Month,
     };
-    // Today is always fetched live; overlay it on the cached selected year so
-    // the current day/month columns stay fresh without refetching the whole year.
-    let year_logs: Vec<DayLog> = if y_key == year_of(today_mid) {
-        let mut merged: Vec<DayLog> = cache
-            .year
-            .iter()
-            .filter(|l| l.start_time < today_mid || l.start_time >= today_mid + 86400)
-            .cloned()
-            .collect();
-        merged.extend(today_logs.iter().cloned());
-        merged
-    } else {
-        cache.year.clone()
-    };
+    // Today is always fetched live; overlay it in place on the cached selected
+    // year so the current day/month columns stay fresh without cloning 100k rows.
+    if y_key == year_of(today_mid) {
+        cache.year.retain(|l| l.start_time < today_mid || l.start_time >= today_mid + 86400);
+        cache.year.extend(today_logs.iter().cloned());
+    }
     let overview = compute_overview(
         logic_period,
         &days,
@@ -809,7 +853,7 @@ pub async fn fetch_snapshot(
         today_mid,
         &day_logs,
         &week_logs,
-        &year_logs,
+        &cache.year,
         &now_month_logs,
         &cache.hist,
         &cur_week_logs,
@@ -817,6 +861,7 @@ pub async fn fetch_snapshot(
         now,
     );
     let (insights, goal_progress, limit_streaks) = if spec.insights_open {
+        let insight_entries = &cache.insights_entries;
         let insight_logs: Vec<InsightLog> = insight_entries.iter().map(to_insight_log).collect();
         let insight_day_logs: Vec<DayLog> = insight_entries.iter().map(to_day_log).collect();
         let insights = Some(compute_insights(&insight_logs, week_start, now));
@@ -935,6 +980,7 @@ pub async fn fetch_snapshot(
         login_item_enabled: false,
         login_item_supported: false,
         insights,
+        insight_rows: cache.insights_rows.clone(),
         focus_until: focus_until_raw.trim().parse::<i64>().unwrap_or(0).max(0),
         focus_minutes: parse_focus_minutes(Some(&focus_minutes_raw)),
         storage_error: (!storage_err_raw.is_empty()).then_some(storage_err_raw),
@@ -1499,6 +1545,7 @@ pub fn demo_snapshot(lang_en: bool, view: View, period: Period, group: GroupBy) 
         login_item_enabled: false,
         login_item_supported: true,
         insights: Some(insights),
+        insight_rows: Arc::new(Vec::new()),
         focus_until: 0,
         focus_minutes: DEFAULT_FOCUS_MINUTES,
         storage_error: None,
@@ -1540,6 +1587,11 @@ mod tests {
         let (lang, theme) = saved_preferences(&path);
         assert_eq!(lang.as_deref(), Some("ar"));
         assert_eq!(theme, None);
+        {
+            let db = Db::open(&path);
+            db.set_setting("theme", "contrast");
+        }
+        assert_eq!(saved_preferences(&path).1.as_deref(), Some("contrast"));
         let _ = std::fs::remove_file(&path);
     }
 
@@ -1835,7 +1887,7 @@ mod tests {
         db.insert_log(&event, today + 100);
         db.close_dangling(today + 400);
         let second = fetch_snapshot(&client, &spec, &mut cache).await;
-        assert!(cache.year.is_empty(), "year cache must not refetch on every poll");
+        assert!(cache.year_loaded, "year cache must not refetch on every poll");
         assert_eq!(today_col(&second), before + 300);
         let _ = std::fs::remove_file(&path);
     }
@@ -1873,7 +1925,7 @@ mod tests {
         let msg = due_limit_notifications(&category, Lang::Ar, &mut last_ar, now);
         assert_eq!(msg.len(), 1);
         assert!(msg[0].1.contains("وسائط"));
-        assert!(msg[0].1.contains("120"));
+        assert!(msg[0].1.contains("١٢٠"));
     }
 
     #[test]
@@ -2039,6 +2091,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn startup_snapshot_fetch_on_100k_rows_under_budget() {
+        use std::time::Instant;
+        let path = std::env::temp_dir().join(format!("rasid-rune-bench-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let db = Arc::new(Db::open(&path));
+        {
+            let conn = rusqlite::Connection::open(&path).expect("bench seed connection");
+            conn.execute_batch("BEGIN").unwrap();
+            let now = now_secs();
+            let base = now - 100_000 * 300 + 60;
+            {
+                let mut stmt = conn
+                    .prepare(
+                        "INSERT INTO activity_logs(event_type,app_name,window_title,start_time,end_time,duration,friendly_name,category,site,site_friendly) \
+                         VALUES('app',?1,?2,?3,?4,60,?1,'productivity','', '')",
+                    )
+                    .unwrap();
+                for i in 0..100_000i64 {
+                    let start = base + i * 300;
+                    stmt.execute(rusqlite::params![
+                        format!("app{}", i % 40),
+                        format!("window {i}"),
+                        start,
+                        start + 60
+                    ])
+                    .unwrap();
+                }
+            }
+            conn.execute_batch("COMMIT").unwrap();
+        }
+        let client = DataClient::local(db);
+        let spec = QuerySpec {
+            period: Period::Day,
+            selected_day: 0,
+            week_offset: 0,
+            group: GroupBy::Category,
+            query: String::new(),
+            settings_open: false,
+            analysis_open: false,
+            insights_open: false,
+        };
+        let mut cache = HeavyCache::default();
+        let started = Instant::now();
+        let snap = fetch_snapshot(&client, &spec, &mut cache).await;
+        let elapsed = started.elapsed();
+        eprintln!("startup snapshot fetch on 100k rows: {:?}", elapsed);
+        assert!(snap.overview.is_some());
+        assert!(!snap.logs.is_empty());
+        if !cfg!(debug_assertions) {
+            assert!(
+                elapsed < std::time::Duration::from_millis(200),
+                "startup snapshot fetch took {elapsed:?} (budget 200ms)"
+            );
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
     async fn insights_data_loads_only_when_insights_open() {
         let path = std::env::temp_dir().join(format!("rasid-rune-insights-{}.db", std::process::id()));
         let _ = std::fs::remove_file(&path);
@@ -2078,10 +2188,26 @@ mod tests {
 
         spec.insights_open = true;
         let snap = fetch_snapshot(&client, &spec, &mut cache).await;
-        let got = snap.insights.expect("insights loaded");
+        let cur = dates::days_of_week(0);
+        let prev = dates::days_of_week(1);
+        let (insights_from, _) = dates::day_range(prev[0]);
+        let (_, insights_to) = dates::day_range(cur[6]);
+        let got = snap.insights.clone().expect("insights loaded");
         assert_eq!(got.week_total, 300);
         assert_eq!(got.prev_week_total, 300);
         assert_eq!(got.top_app, Some(("Editor".into(), 300)));
+
+        // A new log increments the DB revision without a manual cache invalidation,
+        // so the 5s poll refreshes Insights instead of serving stale 14-day data.
+        db.insert_log(&event, today + 500);
+        db.close_dangling(today + 700);
+        let snap = fetch_snapshot(&client, &spec, &mut cache).await;
+        let got = snap.insights.expect("insights refreshed");
+        assert_eq!(got.week_total, 500);
+
+        assert!(cache.needs_insights_refetch(insights_from, insights_to, cache.insights_revision + 1));
+        assert!(!cache.needs_insights_refetch(insights_from, insights_to, cache.insights_revision));
+        assert!(cache.needs_insights_refetch(insights_from + 1, insights_to, cache.insights_revision));
         let _ = std::fs::remove_file(&path);
     }
 

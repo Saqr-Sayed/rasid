@@ -11,7 +11,7 @@ mod ui;
 use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rune::{App, AppSpec, Image, ImageCache, KeyEvent, TextEdit, Tx, Waker};
+use rune::{App, AppSpec, Image, ImageCache, Key, KeyEvent, TextEdit, Tx, Waker};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::data::{BannerItem, Command, QuerySpec, Snapshot, WorkerMsg};
@@ -636,12 +636,41 @@ fn now_secs() -> i64 {
 }
 
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if ev.is_command(',') {
-        s.toggle_settings();
+    let handled = match &ev.key {
+        Key::Escape if ev.mods.is_empty() && s.view == View::Settings => {
+            s.switch_view(View::Overview);
+            true
+        }
+        Key::Text(t) if ev.mods.is_empty() && t.eq_ignore_ascii_case("f") => {
+            s.toggle_focus();
+            true
+        }
+        _ if ev.is_command('1') => {
+            s.switch_view(View::Overview);
+            true
+        }
+        _ if ev.is_command('2') => {
+            s.switch_view(View::Insights);
+            true
+        }
+        _ if ev.is_command('3') => {
+            s.switch_view(View::Analysis);
+            true
+        }
+        _ if ev.is_command('4') => {
+            s.switch_view(View::Timeline);
+            true
+        }
+        _ if ev.is_command(',') => {
+            s.toggle_settings();
+            true
+        }
+        _ => false,
+    };
+    if handled {
         tx.instant();
-        return true;
     }
-    false
+    handled
 }
 
 const FONTS: &[&[u8]] = &[
@@ -773,6 +802,60 @@ pub fn run_app() {
 mod tests {
     use super::*;
     use rune::{Env, Runtime};
+
+    fn press_key(rt: &mut Runtime<State>, key: rune::Key, mods: rune::Mods) {
+        rt.key(KeyEvent { key, mods });
+        rt.frame(1.0 / 60.0);
+    }
+
+    #[test]
+    fn keyboard_shortcuts_navigate_focus_and_close_settings() {
+        let mut state = State::default();
+        scene_overview(&mut state);
+        let mut rt = Runtime::new(state, ui::view, (1400.0, 900.0), Env { system_dark: false, scale: 1.0 });
+        rt.on_key = Some(on_key);
+        rt.frame(0.0);
+        assert!(rt.find("focus-shortcut").is_some(), "focus chip shows its F hint");
+
+        press_key(&mut rt, rune::Key::Command('2'), rune::Mods::CMD);
+        assert_eq!(rt.state.view, View::Insights);
+        press_key(&mut rt, rune::Key::Command('3'), rune::Mods::CMD);
+        assert_eq!(rt.state.view, View::Analysis);
+        press_key(&mut rt, rune::Key::Command('4'), rune::Mods::CMD);
+        assert_eq!(rt.state.view, View::Timeline);
+        press_key(&mut rt, rune::Key::Command('1'), rune::Mods::CMD);
+        assert_eq!(rt.state.view, View::Overview);
+
+        let before = rt.state.snapshot.focus_active();
+        press_key(&mut rt, rune::Key::Text("f".into()), rune::Mods::NONE);
+        assert_ne!(rt.state.snapshot.focus_active(), before);
+        press_key(&mut rt, rune::Key::Text("f".into()), rune::Mods::NONE);
+        assert_eq!(rt.state.snapshot.focus_active(), before);
+
+        press_key(&mut rt, rune::Key::Command(','), rune::Mods::CMD);
+        assert_eq!(rt.state.view, View::Settings);
+        assert!(rt.find("settings-shortcuts").is_some(), "settings list shortcut hints");
+        press_key(&mut rt, rune::Key::Escape, rune::Mods::NONE);
+        assert_eq!(rt.state.view, View::Overview);
+
+        press_key(&mut rt, rune::Key::Command(','), rune::Mods::CMD);
+        assert_eq!(rt.state.view, View::Settings);
+        press_key(&mut rt, rune::Key::Command(','), rune::Mods::CMD);
+        assert_eq!(rt.state.view, View::Overview);
+        assert!(rt.duplicate_keys().is_empty());
+    }
+
+    #[test]
+    fn high_contrast_theme_can_be_selected_in_settings() {
+        let mut state = State::default();
+        scene_settings(&mut state);
+        let mut rt = Runtime::new(state, ui::view, (1400.0, 900.0), Env { system_dark: false, scale: 1.0 });
+        rt.frame(0.0);
+        click(&mut rt, "theme-contrast");
+        assert_eq!(rt.state.theme_setting, "contrast");
+        rt.frame(1.0 / 60.0);
+        assert!(rt.duplicate_keys().is_empty());
+    }
 
     #[test]
     fn seeded_scene_has_data_and_banners() {
@@ -1037,6 +1120,47 @@ mod tests {
             vec![8, 7, 6, 5, 4]
         );
         assert!(rt.find("ov-log-1").is_none(), "oldest events are omitted");
+    }
+
+    #[test]
+    fn insights_virtualizes_large_activity_lists() {
+        let mut state = State::default();
+        scene_insights(&mut state);
+        let template = state.snapshot.logs[0].clone();
+        let base = template.start_time;
+        state.snapshot.insight_rows = std::sync::Arc::new(
+            (0..5000)
+                .map(|i| {
+                    let mut row = template.clone();
+                    row.id = i + 1;
+                    row.start_time = base - i * 60;
+                    row
+                })
+                .collect(),
+        );
+        let mut rt = Runtime::new(
+            state,
+            ui::view,
+            (1400.0, 900.0),
+            Env { system_dark: false, scale: 1.0 },
+        );
+        rt.frame(0.0);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.duplicate_keys().is_empty());
+        let mounted = rt
+            .elements()
+            .into_iter()
+            .filter(|e| {
+                e.key.as_deref().is_some_and(|k| {
+                    k.starts_with("insight-log-") && k[12..].bytes().all(|b| b.is_ascii_digit())
+                })
+            })
+            .count();
+        assert!(mounted > 0, "visible insight rows are mounted");
+        assert!(mounted < 200, "only visible insight rows are mounted, got {mounted}");
+        assert!(rt.find("insight-log-1").is_some(), "newest insight row is mounted");
+        assert!(rt.find("insight-log-5000").is_none(), "far insight row stays virtualized");
+        assert!(rt.find("insights-activity").is_some());
     }
 
     #[test]
