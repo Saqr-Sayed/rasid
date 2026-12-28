@@ -109,6 +109,12 @@ trait RasidBus {
     async fn get_limits(&self) -> zbus::Result<Vec<(String, String, i64)>>;
     async fn set_limit(&self, target: &str, kind: &str, minutes: i64) -> zbus::Result<()>;
     async fn remove_limit(&self, target: &str) -> zbus::Result<()>;
+    async fn get_limit_schedules(&self) -> zbus::Result<Vec<(String, String, i64, i64, i64, i64, i64)>>;
+    async fn set_limit_schedule(&self, target: &str, kind: &str, minutes: i64, start_minute: i64, end_minute: i64, days_mask: i64) -> zbus::Result<()>;
+    async fn set_limit_snooze(&self, target: &str, until: i64) -> zbus::Result<()>;
+    async fn get_goals(&self) -> zbus::Result<Vec<(String, String, i64, String)>>;
+    async fn set_goal(&self, target: &str, kind: &str, minutes: i64, direction: &str) -> zbus::Result<()>;
+    async fn remove_goal(&self, target: &str) -> zbus::Result<()>;
     async fn get_name_overrides(&self) -> zbus::Result<Vec<(String, String)>>;
     async fn set_name_override(&self, app_id: &str, friendly: &str) -> zbus::Result<()>;
     async fn remove_name_override(&self, app_id: &str) -> zbus::Result<()>;
@@ -425,6 +431,36 @@ impl DataClient {
             .remove_limit(target))
     }
 
+    pub async fn get_limit_schedules(&self) -> Vec<(String, String, i64, i64, i64, i64, i64)> {
+        call!(self, get_limit_schedules(), |db: &Db| db.get_limit_schedules())
+    }
+
+    pub async fn set_limit_schedule(&self, target: &str, kind: &str, minutes: i64, start_minute: i64, end_minute: i64, days_mask: i64) {
+        call!(self, set_limit_schedule(target, kind, minutes, start_minute, end_minute, days_mask), |db: &Db| {
+            db.set_limit_schedule(target, kind, minutes, start_minute, end_minute, days_mask)
+        })
+    }
+
+    pub async fn set_limit_snooze(&self, target: &str, until: i64) {
+        call!(self, set_limit_snooze(target, until), |db: &Db| {
+            db.set_limit_snooze(target, until)
+        })
+    }
+
+    pub async fn get_goals(&self) -> Vec<(String, String, i64, String)> {
+        call!(self, get_goals(), |db: &Db| db.get_goals())
+    }
+
+    pub async fn set_goal(&self, target: &str, kind: &str, minutes: i64, direction: &str) {
+        call!(self, set_goal(target, kind, minutes, direction), |db: &Db| {
+            db.set_goal(target, kind, minutes, direction)
+        })
+    }
+
+    pub async fn remove_goal(&self, target: &str) {
+        call!(self, remove_goal(target), |db: &Db| db.remove_goal(target))
+    }
+
     pub async fn get_name_overrides(&self) -> Vec<(String, String)> {
         call!(self, get_name_overrides(), |db: &Db| db
             .get_name_overrides())
@@ -711,8 +747,18 @@ mod tests {
             c.get_limits().await,
             vec![("firefox".to_string(), "app".to_string(), 30)]
         );
+        c.set_limit_schedule("youtube.com", "site", 45, 480, 1020, 31).await;
+        c.set_limit_snooze("youtube.com", 9999).await;
+        let scheds = c.get_limit_schedules().await;
+        assert!(scheds.contains(&("youtube.com".into(), "site".into(), 45, 480, 1020, 31, 9999)));
+        assert!(scheds.contains(&("firefox".into(), "app".into(), 30, 0, 1440, 127, 0)));
+        c.set_goal("media", "category", 300, "max").await;
+        assert_eq!(c.get_goals().await, vec![("media".into(), "category".into(), 300, "max".into())]);
+        c.remove_goal("media").await;
+        assert!(c.get_goals().await.is_empty());
         c.remove_limit("firefox").await;
-        assert!(c.get_limits().await.is_empty());
+        assert!(!c.get_limits().await.iter().any(|(t, _, _)| t == "firefox"));
+        assert!(!c.get_limit_schedules().await.iter().any(|(t, ..)| t == "firefox"));
     }
 
     #[tokio::test]

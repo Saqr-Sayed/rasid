@@ -15,7 +15,7 @@ pub(crate) fn midnight_ts(date: NaiveDate) -> i64 {
 }
 
 /// Calendar date (local) of a Unix timestamp.
-fn date_of(ts: i64) -> NaiveDate {
+pub(crate) fn date_of(ts: i64) -> NaiveDate {
     Local
         .timestamp_opt(ts, 0)
         .single()
@@ -36,6 +36,11 @@ pub(crate) fn dow_of_date(date: NaiveDate) -> u32 {
 /// Start of the day containing `ts` (local midnight, Unix seconds).
 pub fn start_of_day(ts: i64) -> i64 {
     midnight_ts(date_of(ts))
+}
+
+/// Local midnight `days` calendar days after the day containing `ts`.
+pub(crate) fn add_days(ts: i64, days: i64) -> i64 {
+    midnight_ts(date_of(ts) + chrono::Duration::days(days))
 }
 
 /// Fixed Saturday→Friday week: `offset=0` is the current week, 1 the previous, etc.

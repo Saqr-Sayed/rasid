@@ -13,6 +13,9 @@ All notable changes to Rasid, per release (tags `v1`, `v2`, …).
 - Add a weekly **Insights** view (comparison with last week, top app/site/
   category, peak hour, longest block, switches, night usage) and persistent
   **Focus** sessions with a toolbar countdown and completion notification.
+- Add per-limit weekday/time schedules, 80% approaching-limit warnings, one-hour
+  alert snoozing, weekly at-most/at-least goals, and daily limit streaks in
+  Insights.
 
 ## v1 — 2026-08-15
 

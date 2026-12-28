@@ -11,7 +11,7 @@ use chrono::{Datelike, Local, NaiveDate, TimeZone};
 
 use super::dates::{day_range, dow, dow_of_date, midnight_ts, month_range};
 use super::format::event_duration;
-use super::limits::{day_overage, DayLog};
+use super::limits::{day_overage, DayLog, LimitRule};
 
 /// Minimal log shape for aggregation (mirrors the `LogEntry` fields used by overview.ts).
 #[derive(Debug, Clone)]
@@ -177,7 +177,7 @@ pub fn compute_overview(
     now_month_logs: &[DayLog],
     history_logs: &[DayLog],
     cur_week_logs: &[DayLog],
-    limits: &[(String, String, i64)],
+    limits: &[LimitRule],
     now_sec: i64,
 ) -> ComputedOverview {
     let day_total_of = |mid: i64| day_total_on(year_logs, mid, now_sec);
@@ -457,7 +457,7 @@ mod tests {
         let sel = super::super::dates::start_of_day(ts(2026, 10, 9, 15, 0));
         let today = super::super::dates::start_of_day(ts(2026, 10, 9, 15, 0));
         let empty: Vec<DayLog> = vec![];
-        let no_limits: Vec<(String, String, i64)> = vec![];
+        let no_limits: Vec<LimitRule> = vec![];
         let out = compute_overview(
             OverviewPeriod::Day,
             &days,
@@ -489,7 +489,7 @@ mod tests {
         let sel = super::super::dates::start_of_day(at);
         // now late enough that the stored duration is used as-is.
         let now = at + 7200;
-        let limits = vec![("firefox".to_string(), "app".to_string(), 60i64)];
+        let limits = vec![LimitRule::new("firefox", "app", 60)];
         let out = compute_overview(
             OverviewPeriod::Day,
             &days,
@@ -520,7 +520,7 @@ mod tests {
         let selected = vec![day_log_at(sel + 3600, 1800)];
         let current = vec![day_log_at(super::super::dates::start_of_day(sel + 7 * 86400) + 3600, 5400)];
         let empty: Vec<DayLog> = vec![];
-        let no_limits: Vec<(String, String, i64)> = vec![];
+        let no_limits: Vec<LimitRule> = vec![];
         let out = compute_overview(
             OverviewPeriod::Week,
             &days,
@@ -545,7 +545,7 @@ mod tests {
         let days = super::super::dates::days_of_week(0);
         let sel = days[6];
         let empty: Vec<DayLog> = vec![];
-        let no_limits: Vec<(String, String, i64)> = vec![];
+        let no_limits: Vec<LimitRule> = vec![];
         let week = compute_overview(
             OverviewPeriod::Week,
             &days,

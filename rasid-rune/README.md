@@ -10,8 +10,11 @@ Cairo is embedded for Arabic/Latin text; the default language is Arabic (RTL),
 with dark/light/system themes and English in Settings.
 
 Features include a weekly **Insights** page (week-over-week totals, top app/site/
-category, peak hour, longest block, switches, night usage) and persistent
-**Focus** sessions (25/45/60 minutes, toolbar countdown, completion notice).
+category, peak hour, longest block, switches, night usage, weekly goal progress,
+limit streaks) and persistent **Focus** sessions (25/45/60 minutes, toolbar
+countdown, completion notice). Limits support weekday/time windows, an 80%
+warning, and one-hour snooze; weekly at-most/at-least goals are edited in
+Settings.
 
 Desktop integration: over-limit desktop notifications throttled to once per 10
 minutes per limit, and a Launch at login toggle in Settings. The daemon keeps

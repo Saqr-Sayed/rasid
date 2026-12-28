@@ -74,6 +74,30 @@ impl ActivityTracker {
         self.db.remove_limit(target);
     }
 
+    async fn get_limit_schedules(&self) -> Vec<(String, String, i64, i64, i64, i64, i64)> {
+        self.db.get_limit_schedules()
+    }
+
+    async fn set_limit_schedule(&self, target: &str, kind: &str, minutes: i64, start_minute: i64, end_minute: i64, days_mask: i64) {
+        self.db.set_limit_schedule(target, kind, minutes, start_minute, end_minute, days_mask);
+    }
+
+    async fn set_limit_snooze(&self, target: &str, until: i64) {
+        self.db.set_limit_snooze(target, until);
+    }
+
+    async fn get_goals(&self) -> Vec<(String, String, i64, String)> {
+        self.db.get_goals()
+    }
+
+    async fn set_goal(&self, target: &str, kind: &str, minutes: i64, direction: &str) {
+        self.db.set_goal(target, kind, minutes, direction);
+    }
+
+    async fn remove_goal(&self, target: &str) {
+        self.db.remove_goal(target);
+    }
+
     async fn get_name_overrides(&self) -> Vec<(String, String)> {
         self.db.get_name_overrides()
     }

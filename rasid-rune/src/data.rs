@@ -14,8 +14,11 @@ use crate::dbus_client::{CategoryInfo, DataClient};
 use crate::i18n::{self, Lang};
 use crate::logic::dates;
 use crate::logic::format::event_duration;
+use crate::logic::goals::{compute_goal_progress, Goal, GoalProgress};
 use crate::logic::insights::{compute_insights, InsightLog, Insights};
-use crate::logic::limits::{evaluate_limits, should_notify, DayLog};
+use crate::logic::limits::{
+    evaluate_limits, limit_streaks, limit_warnings, should_notify, DayLog, LimitRule, LimitStreak,
+};
 use crate::logic::overview::{
     compute_overview, ColumnData, ComputedOverview, OverviewPeriod,
 };
@@ -92,11 +95,17 @@ pub struct BannerItem {
     pub target: String,
     pub label: String,
     pub minutes: f64,
+    /// Pre-limit warning (80–100%); exceeded banners have `false`.
+    pub warning: bool,
 }
 
 impl BannerItem {
     pub fn key(&self) -> String {
-        format!("{}:{}", self.kind, self.target)
+        if self.warning {
+            format!("warn:{}:{}", self.kind, self.target)
+        } else {
+            format!("{}:{}", self.kind, self.target)
+        }
     }
 }
 
@@ -107,9 +116,10 @@ pub fn banner_message(lang: Lang, b: &BannerItem) -> String {
     } else {
         b.label.clone()
     };
+    let key = if b.warning { "app.banner.approaching" } else { "app.banner.exceeded" };
     i18n::tf(
         lang,
-        "app.banner.exceeded",
+        key,
         &[("target", &target), ("minutes", &format!("{:.0}", b.minutes))],
     )
 }
@@ -138,7 +148,7 @@ pub struct Snapshot {
     pub now: i64,
     pub lang_setting: String,
     pub theme_setting: String,
-    pub limits: Vec<(String, String, i64)>,
+    pub limits: Vec<LimitRule>,
     pub overview: Option<ComputedOverview>,
     pub report: Vec<(String, i64)>,
     pub content: Vec<(String, String, String, i64)>,
@@ -147,6 +157,10 @@ pub struct Snapshot {
     pub ribbon: Vec<(String, i64)>,
     pub usage: HashMap<String, i64>,
     pub banners: Vec<BannerItem>,
+    pub warnings: Vec<BannerItem>,
+    pub goals: Vec<Goal>,
+    pub goal_progress: Vec<GoalProgress>,
+    pub limit_streaks: Vec<LimitStreak>,
     pub categories: Vec<CategoryInfo>,
     pub members: Vec<(i64, Vec<(String, String)>)>,
     pub known_apps: Vec<(String, String)>,
@@ -178,6 +192,10 @@ impl Snapshot {
             && self.ribbon == other.ribbon
             && self.usage == other.usage
             && self.banners == other.banners
+            && self.warnings == other.warnings
+            && self.goals == other.goals
+            && self.goal_progress == other.goal_progress
+            && self.limit_streaks == other.limit_streaks
             && self.categories == other.categories
             && self.members == other.members
             && self.known_apps == other.known_apps
@@ -231,7 +249,11 @@ pub enum Command {
     AddMember(i64, String, String),
     DeleteMember(String, String),
     SetLimit(String, String, i64),
+    SetLimitSchedule(String, String, i64, i64, i64, i64),
+    SetLimitSnooze(String, i64),
     RemoveLimit(String),
+    SetGoal(String, String, i64, String),
+    RemoveGoal(String),
     RenameApp(String, String),
     RevertApp(String),
     RenameSite(String, String),
@@ -268,7 +290,19 @@ impl Command {
             Command::SetLimit(target, kind, minutes) => {
                 client.set_limit(&target, &kind, minutes).await;
             }
+            Command::SetLimitSchedule(target, kind, minutes, start, end, mask) => {
+                client
+                    .set_limit_schedule(&target, &kind, minutes, start, end, mask)
+                    .await;
+            }
+            Command::SetLimitSnooze(target, until) => {
+                client.set_limit_snooze(&target, until).await;
+            }
             Command::RemoveLimit(target) => client.remove_limit(&target).await,
+            Command::SetGoal(target, kind, minutes, direction) => {
+                client.set_goal(&target, &kind, minutes, &direction).await;
+            }
+            Command::RemoveGoal(target) => client.remove_goal(&target).await,
             Command::RenameApp(id, name) => client.set_name_override(&id, &name).await,
             Command::RevertApp(id) => client.remove_name_override(&id).await,
             Command::RenameSite(site, name) => client.set_site_override(&site, &name).await,
@@ -504,7 +538,7 @@ pub async fn fetch_snapshot(
     let (ranges, meta, analysis, search_entries) = tokio::join!(
         async {
             tokio::join!(
-                client.get_limits(),
+                client.get_limit_schedules(),
                 client.get_timeline(d_from, d_to),
                 async {
                     if need_today_extra {
@@ -565,6 +599,13 @@ pub async fn fetch_snapshot(
                 client.get_categories(),
                 client.get_setting("focus_until"),
                 client.get_setting("focus_minutes"),
+                async {
+                    if spec.settings_open || spec.insights_open {
+                        client.get_goals().await
+                    } else {
+                        Vec::new()
+                    }
+                },
             )
         },
         async {
@@ -587,8 +628,10 @@ pub async fn fetch_snapshot(
             }
         },
     );
-    let (limits, day, today_extra, week, cur_week, month, now_month, year_new, hist_new, insight_entries) = ranges;
-    let (lang_setting, theme_setting, categories, focus_until_raw, focus_minutes_raw) = meta;
+    let (schedule_rows, day, today_extra, week, cur_week, month, now_month, year_new, hist_new, insight_entries) = ranges;
+    let (lang_setting, theme_setting, categories, focus_until_raw, focus_minutes_raw, goal_rows) = meta;
+    let limits: Vec<LimitRule> = schedule_rows.into_iter().map(LimitRule::from_schedule).collect();
+    let goals: Vec<Goal> = goal_rows.into_iter().map(Goal::from_tuple).collect();
     let (report_new, content_new) = analysis;
     if need_year {
         cache.year_key = y_key;
@@ -612,34 +655,53 @@ pub async fn fetch_snapshot(
     };
     let now_month_logs: Vec<DayLog> = now_month.iter().map(to_day_log).collect();
     let over = evaluate_limits(&today_logs, &limits, now);
-    let mut banners: Vec<BannerItem> = over
-        .into_iter()
-        .filter_map(|(key, minutes)| {
-            let (kind, target) = key.split_once(':')?;
-            let label = if kind == "app" {
-                today_entries
-                    .iter()
-                    .find(|e| e.app_name == target)
-                    .map(|e| {
-                        if e.friendly_name.is_empty() {
-                            target.to_string()
-                        } else {
-                            e.friendly_name.clone()
-                        }
-                    })
-                    .unwrap_or_else(|| target.to_string())
-            } else {
-                target.to_string()
-            };
-            Some(BannerItem {
-                kind: kind.to_string(),
-                target: target.to_string(),
-                label,
-                minutes,
+    let warning_map = limit_warnings(&today_logs, &limits, now);
+    let labels_for = |kind: &str, target: &str| -> String {
+        if kind == "app" {
+            today_entries
+                .iter()
+                .find(|e| e.app_name == target)
+                .map(|e| {
+                    if e.friendly_name.is_empty() {
+                        target.to_string()
+                    } else {
+                        e.friendly_name.clone()
+                    }
+                })
+                .unwrap_or_else(|| target.to_string())
+        } else if kind == "site" {
+            today_entries
+                .iter()
+                .find(|e| e.site.eq_ignore_ascii_case(target) && !e.site_friendly.is_empty())
+                .map(|e| e.site_friendly.clone())
+                .unwrap_or_else(|| target.to_string())
+        } else {
+            target.to_string()
+        }
+    };
+    let build_alerts = |map: HashMap<String, f64>, warning: bool| -> Vec<BannerItem> {
+        let mut items: Vec<BannerItem> = map
+            .into_iter()
+            .filter_map(|(key, minutes)| {
+                let (kind, target) = key.split_once(':')?;
+                let rule = limits.iter().find(|r| r.key() == key)?;
+                if rule.is_snoozed(now) {
+                    return None;
+                }
+                Some(BannerItem {
+                    kind: kind.to_string(),
+                    target: target.to_string(),
+                    label: labels_for(kind, target),
+                    minutes,
+                    warning,
+                })
             })
-        })
-        .collect();
-    banners.sort_by(|a, b| a.key().cmp(&b.key()));
+            .collect();
+        items.sort_by(|a, b| a.key().cmp(&b.key()));
+        items
+    };
+    let banners = build_alerts(over, false);
+    let warnings = build_alerts(warning_map, true);
 
     let logic_period = match spec.period {
         Period::Day => OverviewPeriod::Day,
@@ -674,12 +736,16 @@ pub async fn fetch_snapshot(
         &limits,
         now,
     );
-    let insights = if spec.insights_open {
-        let logs: Vec<InsightLog> = insight_entries.iter().map(to_insight_log).collect();
+    let (insights, goal_progress, limit_streaks) = if spec.insights_open {
+        let insight_logs: Vec<InsightLog> = insight_entries.iter().map(to_insight_log).collect();
+        let insight_day_logs: Vec<DayLog> = insight_entries.iter().map(to_day_log).collect();
         let week_start = dates::start_of_day(cur[0]);
-        Some(compute_insights(&logs, week_start, now))
+        let insights = Some(compute_insights(&insight_logs, week_start, now));
+        let progress = compute_goal_progress(&insight_logs, &goals, week_start, now);
+        let streaks = limit_streaks(&insight_day_logs, &limits, week_start, now);
+        (insights, progress, streaks)
     } else {
-        None
+        (None, Vec::new(), Vec::new())
     };
 
     if spec.settings_open && !cache.settings_was_open {
@@ -773,6 +839,10 @@ pub async fn fetch_snapshot(
         ribbon,
         usage,
         banners,
+        warnings,
+        goals,
+        goal_progress,
+        limit_streaks,
         categories,
         members: cache.members.clone(),
         known_apps: cache.known_apps.clone(),
@@ -828,6 +898,7 @@ pub fn spawn_worker(handle: AppHandle<State>, initial_spec: QuerySpec) -> Unboun
                 let mut first = true;
                 let mut notified_once = false;
                 let mut last_notified: HashMap<String, i64> = HashMap::new();
+                let mut last_warned: HashMap<String, i64> = HashMap::new();
                 let mut login_dirty = true;
                 let mut login_enabled = false;
                 let mut login_supported = false;
@@ -864,12 +935,20 @@ pub fn spawn_worker(handle: AppHandle<State>, initial_spec: QuerySpec) -> Unboun
                         }
                         // Match Tauri: the initial load is quiet; alerts fire on later refreshes.
                         let due = if notified_once {
-                            due_limit_notifications(
+                            let now_ms = now_millis();
+                            let mut alerts = due_limit_notifications(
                                 &snap.banners,
                                 lang,
                                 &mut last_notified,
-                                now_millis(),
-                            )
+                                now_ms,
+                            );
+                            alerts.extend(due_limit_notifications(
+                                &snap.warnings,
+                                lang,
+                                &mut last_warned,
+                                now_ms,
+                            ));
+                            alerts
                         } else {
                             Vec::new()
                         };
@@ -1179,16 +1258,60 @@ pub fn demo_snapshot(lang_en: bool, view: View, period: Period, group: GroupBy) 
         dates::start_of_day(days[0]),
         now,
     );
+    let week_start = dates::start_of_day(days[0]);
+    let demo_rules = vec![
+        LimitRule {
+            target: "youtube.com".into(),
+            kind: "site".into(),
+            minutes: 45,
+            start_minute: 0,
+            end_minute: 1440,
+            days_mask: 127,
+            snooze_until: 0,
+        },
+        LimitRule {
+            target: "media".into(),
+            kind: "category".into(),
+            minutes: 120,
+            start_minute: 8 * 60,
+            end_minute: 23 * 60,
+            days_mask: 127,
+            snooze_until: 0,
+        },
+        LimitRule {
+            target: "steam".into(),
+            kind: "app".into(),
+            minutes: 30,
+            start_minute: 0,
+            end_minute: 1440,
+            days_mask: 127,
+            snooze_until: 0,
+        },
+    ];
+    let demo_goals = vec![
+        Goal { target: "media".into(), kind: "category".into(), minutes: 600, direction: "max".into() },
+        Goal { target: "code".into(), kind: "app".into(), minutes: 120, direction: "min".into() },
+    ];
+    let demo_goal_progress = compute_goal_progress(&insight_logs, &demo_goals, week_start, now);
+    let demo_day_logs: Vec<DayLog> = logs
+        .iter()
+        .map(|l| DayLog {
+            app_name: l.app_name.clone(),
+            category: l.category.clone(),
+            site: l.site.clone(),
+            event_type: l.event_type.clone(),
+            start_time: l.start_time,
+            duration: l.duration,
+        })
+        .collect();
+    let demo_streaks = limit_streaks(&demo_day_logs, &demo_rules, week_start, now);
     let _ = (view, sel_mid);
 
     Snapshot {
         now,
         lang_setting: if lang_en { "en".into() } else { "ar".into() },
         theme_setting: "system".into(),
-        limits: vec![
-            ("youtube.com".into(), "site".into(), 45),
-            ("media".into(), "category".into(), 120),
-        ],
+        limits: demo_rules,
         overview: Some(overview),
         report,
         content,
@@ -1201,7 +1324,18 @@ pub fn demo_snapshot(lang_en: bool, view: View, period: Period, group: GroupBy) 
             target: "youtube.com".into(),
             label: "YouTube".into(),
             minutes: 75.0,
+            warning: false,
         }],
+        warnings: vec![BannerItem {
+            kind: "app".into(),
+            target: "steam".into(),
+            label: "Steam".into(),
+            minutes: 30.0,
+            warning: true,
+        }],
+        goals: demo_goals,
+        goal_progress: demo_goal_progress,
+        limit_streaks: demo_streaks,
         categories,
         members,
         known_apps: vec![
@@ -1562,6 +1696,7 @@ mod tests {
             target: "youtube.com".into(),
             label: "YouTube".into(),
             minutes: 75.0,
+            warning: false,
         }];
         let mut last = HashMap::new();
         let now = 1_000_000i64;
@@ -1581,6 +1716,7 @@ mod tests {
             target: "media".into(),
             label: "media".into(),
             minutes: 120.0,
+            warning: false,
         }];
         let mut last_ar = HashMap::new();
         let msg = due_limit_notifications(&category, Lang::Ar, &mut last_ar, now);
@@ -1625,6 +1761,103 @@ mod tests {
         let snap = fetch_snapshot(&client, &spec, &mut HeavyCache::default()).await;
         assert_eq!(snap.focus_minutes, DEFAULT_FOCUS_MINUTES);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn schedules_warnings_snooze_and_goals_populate_snapshot() {
+        let path = std::env::temp_dir().join(format!("rasid-rune-phase2-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let db = Arc::new(Db::open(&path));
+        let client = DataClient::local(db.clone());
+        let today = dates::start_of_day(now_secs());
+        let event = rasid_core::db::LogEvent {
+            event_type: "app",
+            category: "productivity",
+            media_kind: "",
+            friendly: "Editor",
+            site: "",
+            site_friendly: "",
+            series: "",
+            episode: "",
+            app: "editor",
+            title: "main.rs",
+        };
+        db.insert_log(&event, today + 10);
+        db.close_dangling(today + 3010); // 50 minutes
+
+        Command::SetLimitSchedule("editor".into(), "app".into(), 60, 0, 1440, 127)
+            .apply(&client)
+            .await;
+        Command::SetGoal("editor".into(), "app".into(), 600, "max".into())
+            .apply(&client)
+            .await;
+        let mut spec = QuerySpec {
+            period: Period::Day,
+            selected_day: 0,
+            week_offset: 0,
+            group: GroupBy::Category,
+            query: String::new(),
+            settings_open: true,
+            analysis_open: false,
+            insights_open: true,
+        };
+        let mut cache = HeavyCache::default();
+        let snap = fetch_snapshot(&client, &spec, &mut cache).await;
+        assert_eq!(snap.limits[0].minutes, 60);
+        assert_eq!(snap.limits[0].days_mask, 127);
+        assert_eq!(snap.goals.len(), 1);
+        assert_eq!(snap.goals[0].target, "editor");
+        assert!(snap.banners.is_empty());
+        assert_eq!(snap.warnings.len(), 1);
+        assert!(snap.warnings[0].warning);
+        assert!(snap.warnings[0].key().starts_with("warn:"));
+        assert_eq!(snap.goal_progress.len(), 1);
+        assert!(snap.goal_progress[0].met);
+        assert_eq!(snap.limit_streaks.len(), 1);
+        assert_eq!(snap.limit_streaks[0].streak, 1);
+
+        // Over the limit: exceeded banner replaces the warning.
+        Command::SetLimitSchedule("editor".into(), "app".into(), 45, 0, 1440, 127)
+            .apply(&client)
+            .await;
+        cache.invalidate_data();
+        let snap = fetch_snapshot(&client, &spec, &mut cache).await;
+        assert_eq!(snap.banners.len(), 1);
+        assert!(snap.warnings.is_empty());
+
+        // Snoozing hides the exceeded banner (and would hide warnings too).
+        let until = now_secs() + 3600;
+        Command::SetLimitSnooze("editor".into(), until).apply(&client).await;
+        cache.invalidate_data();
+        let snap = fetch_snapshot(&client, &spec, &mut cache).await;
+        assert!(snap.banners.is_empty());
+        assert!(snap.limits[0].is_snoozed(now_secs()));
+
+        // Goals persist across fetches and category cleanup is handled in Db.
+        spec.insights_open = false;
+        let snap = fetch_snapshot(&client, &spec, &mut cache).await;
+        assert_eq!(snap.goals.len(), 1);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn warning_notification_copy_is_localized_and_distinct() {
+        let warnings = vec![BannerItem {
+            kind: "category".into(),
+            target: "media".into(),
+            label: "media".into(),
+            minutes: 96.0,
+            warning: true,
+        }];
+        let mut last_warned = HashMap::new();
+        let now = 2_000_000i64;
+        let first = due_limit_notifications(&warnings, Lang::En, &mut last_warned, now);
+        assert_eq!(first.len(), 1);
+        assert!(first[0].0.starts_with("warn:category:media"));
+        assert!(first[0].1.contains("Approaching") && first[0].1.contains("96"));
+        let ar = due_limit_notifications(&warnings, Lang::Ar, &mut HashMap::new(), now);
+        assert!(ar[0].1.contains("اقتربت") && ar[0].1.contains("وسائط"));
+        assert!(due_limit_notifications(&warnings, Lang::En, &mut last_warned, now + 60_000).is_empty());
     }
 
     #[tokio::test]

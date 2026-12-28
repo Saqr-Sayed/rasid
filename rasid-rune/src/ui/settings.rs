@@ -3,6 +3,7 @@ use rune::{Cursor, Direction, El, ScrollSpec, col, el, row, text, Tx};
 use super::common;
 use crate::data::Command;
 use crate::i18n::{category_label, t, tf, Lang};
+use crate::logic::limits::{format_time_minute, parse_time_minute};
 use crate::theme::{parse_hex, Palette};
 use crate::{ListsTab, State};
 
@@ -251,6 +252,256 @@ fn used_minutes(s: &State, kind: &str, target: &str) -> i64 {
     (secs + 30) / 60
 }
 
+
+fn read_schedule_time(s: &State, key: &str, fallback: i64) -> Option<i64> {
+    match s.row_edits.get(key).map(|e| e.text.trim().to_string()) {
+        None => Some(fallback),
+        Some(raw) if raw.is_empty() => Some(fallback),
+        Some(raw) => parse_time_minute(&raw),
+    }
+}
+
+fn save_schedule_row(s: &mut State, kind: &str, target: &str, tag: &str) {
+    let Some(rule) = s.limit_rule_for(kind, target).cloned() else { return };
+    let start_key = format!("sched-start-{tag}");
+    let end_key = format!("sched-end-{tag}");
+    let Some(start) = read_schedule_time(s, &start_key, rule.start_minute) else { return };
+    let Some(end) = read_schedule_time(s, &end_key, rule.end_minute) else { return };
+    s.row_edits.remove(&start_key);
+    s.row_edits.remove(&end_key);
+    s.update_limit_schedule(kind, target, start, end, rule.days_mask);
+}
+
+fn schedule_editor(
+    s: &State,
+    p: Palette,
+    lang: Lang,
+    kind: &str,
+    target: &str,
+    tag: &str,
+) -> Option<El> {
+    let rule = s.limit_rule_for(kind, target)?.clone();
+    let start_key = format!("sched-start-{tag}");
+    let end_key = format!("sched-end-{tag}");
+    let mut days = row().w_full().flex_wrap().gap(4.0).center_y();
+    for d in 0..7u32 {
+        let label = t(lang, &format!("weekdays.short.{d}"));
+        let active = rule.applies_dow(d);
+        let kind_c = kind.to_string();
+        let target_c = target.to_string();
+        days = days.child(
+            common::pill(format!("sched-day-{tag}-{d}"), &label, active, p).on_press(
+                move |s: &mut State| {
+                    let Some(rule) = s.limit_rule_for(&kind_c, &target_c).cloned() else {
+                        return;
+                    };
+                    s.update_limit_schedule(
+                        &kind_c,
+                        &target_c,
+                        rule.start_minute,
+                        rule.end_minute,
+                        rule.days_mask ^ (1i64 << d),
+                    );
+                },
+            ),
+        );
+    }
+    let range_label = tf(
+        lang,
+        "settings.limits.schedule",
+        &[
+            ("start", &format_time_minute(rule.start_minute)),
+            ("end", &format_time_minute(rule.end_minute)),
+        ],
+    );
+    let save_kind = kind.to_string();
+    let save_target = target.to_string();
+    let save_tag = tag.to_string();
+    Some(
+        col()
+            .key(format!("sched-editor-{tag}"))
+            .w_full()
+            .padding(10.0)
+            .gap(6.0)
+            .radius(10.0)
+            .fill(p.surface)
+            .border(1.0, p.border)
+            .child(
+                text(range_label)
+                    .font(common::style(12.0, 700.0))
+                    .color(p.ink_muted)
+                    .wrap(),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .flex_wrap()
+                    .center_y()
+                    .gap(6.0)
+                    .child(
+                        map_field(
+                            s,
+                            MapKind::Row,
+                            &start_key,
+                            &t(lang, "settings.limits.start"),
+                            p,
+                            Some(84.0),
+                        )
+                        .placeholder(format_time_minute(rule.start_minute), p.ink_muted),
+                    )
+                    .child(
+                        map_field(
+                            s,
+                            MapKind::Row,
+                            &end_key,
+                            &t(lang, "settings.limits.end"),
+                            p,
+                            Some(84.0),
+                        )
+                        .placeholder(format_time_minute(rule.end_minute), p.ink_muted),
+                    )
+                    .child(
+                        common::text_button(
+                            format!("sched-save-{tag}"),
+                            &t(lang, "settings.limits.saveSchedule"),
+                            p,
+                            false,
+                        )
+                        .on_press(move |s: &mut State| {
+                            save_schedule_row(s, &save_kind, &save_target, &save_tag)
+                        }),
+                    )
+                    .child(days),
+            ),
+    )
+}
+
+fn goals_section(s: &State, p: Palette, lang: Lang) -> El {
+    let mut children = vec![
+        text(t(lang, "settings.goals.hint"))
+            .key("goals-hint")
+            .font(common::style(12.5, 500.0))
+            .color(p.ink_muted)
+            .wrap(),
+    ];
+    let mut kind_row = row().gap(2.0).padding(4.0).radius(999.0).fill(p.surface_soft).center_y();
+    for kind in ["app", "category", "site"] {
+        let label = t(lang, &format!("settings.goals.kind.{kind}"));
+        let active = s.goal_kind == kind;
+        let kind_owned = kind.to_string();
+        kind_row = kind_row.child(
+            common::pill(format!("goal-kind-{kind}"), &label, active, p).on_press(
+                move |s: &mut State| s.goal_kind = kind_owned.clone(),
+            ),
+        );
+    }
+    let mut dir_row = row().gap(2.0).padding(4.0).radius(999.0).fill(p.surface_soft).center_y();
+    for dir in ["max", "min"] {
+        let label = t(lang, &format!("settings.goals.direction.{dir}"));
+        let active = s.goal_direction == dir;
+        let dir_owned = dir.to_string();
+        dir_row = dir_row.child(
+            common::pill(format!("goal-dir-{dir}"), &label, active, p).on_press(
+                move |s: &mut State| s.goal_direction = dir_owned.clone(),
+            ),
+        );
+    }
+    let add_row = row()
+        .key("goal-add-row")
+        .w_full()
+        .flex_wrap()
+        .center_y()
+        .gap(8.0)
+        .child(
+            common::field(&s.goal_target, p, 34.0)
+                .key("goal-add-target")
+                .label(t(lang, "settings.goals.targetPlaceholder"))
+                .placeholder(t(lang, "settings.goals.targetPlaceholder"), p.ink_muted)
+                .on_edit(|s: &mut State| &mut s.goal_target)
+                .w(180.0)
+                .shrink(),
+        )
+        .child(kind_row)
+        .child(
+            common::field(&s.goal_minutes, p, 34.0)
+                .key("goal-add-minutes")
+                .label(t(lang, "settings.goals.minutesPlaceholder"))
+                .placeholder(t(lang, "settings.goals.minutesPlaceholder"), p.ink_muted)
+                .on_edit(|s: &mut State| &mut s.goal_minutes)
+                .w(110.0)
+                .shrink(),
+        )
+        .child(dir_row)
+        .child(
+            common::primary_button("goal-add", &t(lang, "settings.goals.add"), p)
+                .on_press(|s: &mut State| s.add_goal()),
+        );
+    children.push(add_row);
+
+    if s.snapshot.goals.is_empty() {
+        children.push(
+            text(t(lang, "settings.goals.empty"))
+                .key("goals-empty")
+                .font(common::style(12.5, 500.0))
+                .color(p.ink_muted),
+        );
+    } else {
+        for goal in &s.snapshot.goals {
+            let key = goal.key();
+            let label = if goal.kind == "category" {
+                category_label(lang, &goal.target)
+            } else {
+                s.snapshot
+                    .goal_progress
+                    .iter()
+                    .find(|gp| gp.goal.key() == key)
+                    .map(|gp| gp.label.clone())
+                    .unwrap_or_else(|| goal.target.clone())
+            };
+            let kind_label = t(lang, &format!("settings.goals.kind.{}", goal.kind));
+            let dir_label = t(lang, &format!("settings.goals.direction.{}", goal.direction));
+            let summary = tf(
+                lang,
+                "settings.goals.summary",
+                &[
+                    ("kind", &kind_label),
+                    ("target", &label),
+                    ("minutes", &goal.minutes.to_string()),
+                    ("direction", &dir_label),
+                ],
+            );
+            let target_c = goal.target.clone();
+            children.push(
+                row()
+                    .key(format!("goal-row-{key}"))
+                    .w_full()
+                    .center_y()
+                    .gap(8.0)
+                    .padding(8.0)
+                    .radius(10.0)
+                    .fill(p.surface_soft.alpha(0.4))
+                    .child(
+                        text(summary)
+                            .font(common::style(13.0, 600.0))
+                            .color(p.ink)
+                            .grow(1.0)
+                            .wrap(),
+                    )
+                    .child(
+                        common::text_button(
+                            format!("goal-remove-{key}"),
+                            &t(lang, "settings.goals.remove"),
+                            p,
+                            true,
+                        )
+                        .on_press(move |s: &mut State| s.remove_goal(&target_c)),
+                    ),
+            );
+        }
+    }
+    section("settings-goals", p, t(lang, "settings.section.goals"), children)
+}
+
 fn categories_section(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
     let mut children = vec![
         text(t(lang, "settings.categories.hint"))
@@ -460,6 +711,9 @@ fn categories_section(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
                 );
         }
         cat_col = cat_col.child(limit_row);
+        if let Some(editor) = schedule_editor(s, p, lang, "category", &cat_name, &format!("cat-{id}")) {
+            cat_col = cat_col.child(editor);
+        }
 
         if open {
             let mut member_panel = col()
@@ -799,7 +1053,7 @@ fn list_row(
             );
     }
 
-    col()
+    let mut row_card = col()
         .key(format!("list-row-{kind}-{target}"))
         .w_full()
         .padding(12.0)
@@ -808,7 +1062,12 @@ fn list_row(
         .fill(p.surface_soft.alpha(if ignored { 0.25 } else { 0.4 }))
         .child(top)
         .child(actions1)
-        .child(actions2)
+        .child(actions2);
+    let tag = format!("{kind}-{target}");
+    if let Some(editor) = schedule_editor(s, p, lang, kind, target, &tag) {
+        row_card = row_card.child(editor);
+    }
+    row_card
 }
 
 fn lists_section(s: &State, p: Palette, lang: Lang) -> El {
@@ -1109,6 +1368,7 @@ pub fn page(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
         .gap(16.0)
         .padding(4.0)
         .child(general_panel)
+        .child(goals_section(s, p, lang))
         .child(categories_section(s, p, lang, dark))
         .child(lists_section(s, p, lang));
 

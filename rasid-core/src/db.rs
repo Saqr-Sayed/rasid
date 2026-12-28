@@ -132,7 +132,17 @@ impl Db {
             CREATE TABLE IF NOT EXISTS limits (
                 target TEXT PRIMARY KEY,
                 kind TEXT NOT NULL CHECK(kind IN ('app','category','site')),
-                daily_minutes INTEGER NOT NULL
+                daily_minutes INTEGER NOT NULL,
+                start_minute INTEGER NOT NULL DEFAULT 0,
+                end_minute INTEGER NOT NULL DEFAULT 1440,
+                days_mask INTEGER NOT NULL DEFAULT 127,
+                snooze_until INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS goals (
+                target TEXT PRIMARY KEY,
+                kind TEXT NOT NULL CHECK(kind IN ('app','category','site')),
+                weekly_minutes INTEGER NOT NULL,
+                direction TEXT NOT NULL CHECK(direction IN ('max','min'))
             );
             CREATE TABLE IF NOT EXISTS settings (
                 key TEXT PRIMARY KEY,
@@ -192,11 +202,29 @@ impl Db {
                  CREATE TABLE limits (
                     target TEXT PRIMARY KEY,
                     kind TEXT NOT NULL CHECK(kind IN ('app','category','site')),
-                    daily_minutes INTEGER NOT NULL
+                    daily_minutes INTEGER NOT NULL,
+                    start_minute INTEGER NOT NULL DEFAULT 0,
+                    end_minute INTEGER NOT NULL DEFAULT 1440,
+                    days_mask INTEGER NOT NULL DEFAULT 127,
+                    snooze_until INTEGER NOT NULL DEFAULT 0
                  );
-                 INSERT INTO limits SELECT target, kind, daily_minutes FROM limits_old;
+                 INSERT INTO limits(target, kind, daily_minutes) SELECT target, kind, daily_minutes FROM limits_old;
                  DROP TABLE limits_old;"
             ).expect("rebuild limits table");
+        }
+
+        let limit_cols: Vec<String> = conn.prepare("PRAGMA table_info(limits)")
+            .unwrap().query_map([], |r| r.get::<_, String>(1)).unwrap()
+            .filter_map(|r| r.ok()).collect();
+        for (col, ty) in [
+            ("start_minute", "INTEGER NOT NULL DEFAULT 0"),
+            ("end_minute", "INTEGER NOT NULL DEFAULT 1440"),
+            ("days_mask", "INTEGER NOT NULL DEFAULT 127"),
+            ("snooze_until", "INTEGER NOT NULL DEFAULT 0"),
+        ] {
+            if !limit_cols.contains(&col.to_string()) {
+                conn.execute(&format!("ALTER TABLE limits ADD COLUMN {col} {ty}"), []).expect("add limit column");
+            }
         }
 
         // SQLite لا يدعم ADD COLUMN IF NOT EXISTS — فحص يدوي
@@ -415,6 +443,58 @@ impl Db {
 
     pub fn remove_limit(&self, target: &str) {
         self.conn.lock().unwrap().execute("DELETE FROM limits WHERE target=?1", params![target]).ok();
+    }
+
+    pub fn get_limit_schedules(&self) -> Vec<(String, String, i64, i64, i64, i64, i64)> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT target, kind, daily_minutes, start_minute, end_minute, days_mask, snooze_until FROM limits"
+        ).unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))
+            .unwrap().filter_map(|r| r.ok()).collect()
+    }
+
+    pub fn set_limit_schedule(&self, target: &str, kind: &str, minutes: i64, start: i64, end: i64, mask: i64) {
+        let start = start.clamp(0, 1440);
+        let end = end.clamp(0, 1440);
+        let mask = mask.clamp(0, 127);
+        let conn = self.conn.lock().unwrap();
+        if let Err(err) = conn.execute(
+            "INSERT INTO limits(target,kind,daily_minutes,start_minute,end_minute,days_mask) VALUES(?1,?2,?3,?4,?5,?6)
+             ON CONFLICT(target) DO UPDATE SET kind=?2, daily_minutes=?3, start_minute=?4, end_minute=?5, days_mask=?6",
+            params![target, kind, minutes, start, end, mask],
+        ) { eprintln!("rasid-db: set_limit_schedule failed: {err}"); }
+    }
+
+    pub fn set_limit_snooze(&self, target: &str, until: i64) {
+        let conn = self.conn.lock().unwrap();
+        if let Err(err) = conn.execute(
+            "UPDATE limits SET snooze_until=?2 WHERE target=?1",
+            params![target, until.max(0)],
+        ) { eprintln!("rasid-db: set_limit_snooze failed: {err}"); }
+    }
+
+    pub fn get_goals(&self) -> Vec<(String, String, i64, String)> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT target, kind, weekly_minutes, direction FROM goals").unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap()
+            .filter_map(|r| r.ok()).collect()
+    }
+
+    pub fn set_goal(&self, target: &str, kind: &str, minutes: i64, direction: &str) {
+        let kind = if matches!(kind, "app" | "category" | "site") { kind } else { "app" };
+        let direction = if matches!(direction, "max" | "min") { direction } else { "max" };
+        let minutes = minutes.max(1);
+        let conn = self.conn.lock().unwrap();
+        if let Err(err) = conn.execute(
+            "INSERT INTO goals(target,kind,weekly_minutes,direction) VALUES(?1,?2,?3,?4)
+             ON CONFLICT(target) DO UPDATE SET kind=?2, weekly_minutes=?3, direction=?4",
+            params![target, kind, minutes, direction],
+        ) { eprintln!("rasid-db: set_goal failed: {err}"); }
+    }
+
+    pub fn remove_goal(&self, target: &str) {
+        self.conn.lock().unwrap().execute("DELETE FROM goals WHERE target=?1", params![target]).ok();
     }
 
     pub fn get_name_overrides(&self) -> Vec<(String, String)> {
@@ -907,6 +987,8 @@ impl Db {
         if conn.execute("UPDATE categories SET name=?1 WHERE id=?2 AND name=?3",
                 params![new_name, id, old]).unwrap_or(0) != 1 { return; }
         conn.execute("UPDATE activity_logs SET category=?1 WHERE category=?2", params![new_name, old]).ok();
+        conn.execute("UPDATE limits SET target=?1 WHERE kind='category' AND target=?2", params![new_name, old]).ok();
+        conn.execute("UPDATE goals SET target=?1 WHERE kind='category' AND target=?2", params![new_name, old]).ok();
     }
 
     pub fn set_category_color(&self, id: i64, color: &str) {
@@ -944,6 +1026,8 @@ impl Db {
         let other: String = conn.query_row("SELECT name FROM categories WHERE slug='other'", [],
             |r| r.get(0)).unwrap_or_else(|_| "أخرى".to_string());
         conn.execute("UPDATE activity_logs SET category=?1 WHERE category=?2", params![&other, &old]).ok();
+        conn.execute("DELETE FROM limits WHERE kind='category' AND target=?1", params![&old]).ok();
+        conn.execute("DELETE FROM goals WHERE kind='category' AND target=?1", params![&old]).ok();
         conn.execute("DELETE FROM categories WHERE id=?1", params![id]).ok();
         true
     }
@@ -1635,6 +1719,43 @@ mod tests {
         assert_eq!(db.get_limits(), vec![("media".to_string(), "category".to_string(), 45)], "الصفوف القديمة تُحفظ");
         db.set_limit("youtube.com", "site", 30);
         assert_eq!(db.get_limits().len(), 2, "kind='site' يعمل بعد الترحيل");
+    }
+
+    #[test] fn limit_schedule_and_snooze_persist_and_cleanup() {
+        let path = std::env::temp_dir().join(format!("rasid-sched-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        {
+            let db = Db::open(&path);
+            db.set_limit_schedule("youtube.com", "site", 45, 480, 1020, 0b0011111);
+            db.set_limit_snooze("youtube.com", 9999);
+            let rows = db.get_limit_schedules();
+            assert_eq!(rows, vec![("youtube.com".into(), "site".into(), 45, 480, 1020, 31, 9999)]);
+            // Legacy set_limit preserves the schedule and snooze columns.
+            db.set_limit("youtube.com", "site", 50);
+            let rows = db.get_limit_schedules();
+            assert_eq!(rows[0].2, 50);
+            assert_eq!((rows[0].3, rows[0].4, rows[0].5, rows[0].6), (480, 1020, 31, 9999));
+        }
+        let db = Db::open(&path);
+        assert_eq!(db.get_limit_schedules().len(), 1, "schedule survives restart");
+        db.remove_limit("youtube.com");
+        assert!(db.get_limit_schedules().is_empty(), "removal clears schedule and snooze");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test] fn goals_crud_and_category_cleanup() {
+        let db = tmp_db("goals");
+        db.set_goal("media", "category", 300, "max");
+        db.set_goal("media", "category", 180, "min");
+        assert_eq!(db.get_goals(), vec![("media".into(), "category".into(), 180, "min".into())]);
+        let id = db.add_category("customgoal", "#ffffff");
+        db.set_goal("customgoal", "category", 60, "max");
+        db.set_limit("customgoal", "category", 30);
+        assert!(db.delete_category(id));
+        assert!(!db.get_goals().iter().any(|g| g.0 == "customgoal"));
+        assert!(!db.get_limit_schedules().iter().any(|l| l.0 == "customgoal"));
+        db.remove_goal("media");
+        assert!(db.get_goals().is_empty());
     }
 
     #[test] fn ignored_crud_and_filtering() {

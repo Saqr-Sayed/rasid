@@ -18,11 +18,12 @@ Everything stays in a single SQLite file on your computer. No account, no cloud,
 ## What you get
 
 - A daily, weekly, and monthly overview with averages and a week-by-week rhythm chart.
-- Weekly **Insights**: total time vs last week, top app/site/category, peak hour, longest block, app switches, and night usage.
+- Weekly **Insights**: total time vs last week, top app/site/category, peak hour, longest block, app switches, night usage, goal progress, and consecutive-day limit streaks.
+- **Weekly goals** for apps, sites, or categories with at-most/at-least targets shown as progress cards in Insights.
 - **Focus sessions** from the toolbar with 25/45/60-minute lengths and a completion notification.
 - An activity timeline that you can filter by period and search.
 - Reports by category, app, site, and series/episode, plus a series tree for shows and films.
-- Daily limits per app, site, or category, with notifications that wait at least ten minutes before nudging you again.
+- Daily limits per app, site, or category with optional weekday and time-of-day windows, an 80% approaching-limit warning, a one-hour snooze on alerts, and notifications throttled per limit.
 - Categories, custom names, archive and ignore lists — all editable from Settings.
 - Arabic and English interfaces, light/dark/system themes, and a launch-at-login toggle.
 

@@ -18,6 +18,8 @@ use crate::data::{BannerItem, Command, QuerySpec, Snapshot, WorkerMsg};
 use crate::dbus_client::CategoryInfo;
 use crate::i18n::Lang;
 use crate::logic::dates;
+use crate::logic::goals::Goal;
+use crate::logic::limits::{normalize_target, LimitRule};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum View {
@@ -119,6 +121,10 @@ pub struct State {
     pub open_members: Option<i64>,
     pub row_edits: HashMap<String, TextEdit>,
     pub archived_open: bool,
+    pub goal_target: TextEdit,
+    pub goal_minutes: TextEdit,
+    pub goal_kind: String,
+    pub goal_direction: String,
     // Analysis content tree state.
     pub collapsed_series: HashSet<String>,
     pub editing_series: Option<String>,
@@ -157,6 +163,10 @@ impl Default for State {
             open_members: None,
             row_edits: HashMap::new(),
             archived_open: false,
+            goal_target: TextEdit::default(),
+            goal_minutes: TextEdit::default(),
+            goal_kind: "category".into(),
+            goal_direction: "max".into(),
             collapsed_series: HashSet::new(),
             editing_series: None,
             series_edit: TextEdit::default(),
@@ -204,16 +214,29 @@ impl State {
         changed
     }
 
-    pub fn active_banners(&self, lang: Lang) -> Vec<(String, BannerItem)> {
-        self.snapshot
-            .banners
+    fn active_alerts(&self, source: &[BannerItem], lang: Lang) -> Vec<(String, BannerItem)> {
+        let now = self.snapshot.now.max(now_secs());
+        source
             .iter()
             .filter(|b| !self.dismissed_banners.contains(&b.key()))
+            .filter(|b| {
+                self.limit_rule_for(&b.kind, &b.target)
+                    .map(|r| !r.is_snoozed(now))
+                    .unwrap_or(true)
+            })
             .map(|b| {
                 let label = data::banner_message(lang, b);
                 (b.key(), BannerItem { label, ..b.clone() })
             })
             .collect()
+    }
+
+    pub fn active_banners(&self, lang: Lang) -> Vec<(String, BannerItem)> {
+        self.active_alerts(&self.snapshot.banners, lang)
+    }
+
+    pub fn active_warnings(&self, lang: Lang) -> Vec<(String, BannerItem)> {
+        self.active_alerts(&self.snapshot.warnings, lang)
     }
 
     pub fn set_login_item(&mut self, enabled: bool) {
@@ -342,9 +365,80 @@ impl State {
     }
 
     pub fn dismiss_banners(&mut self) {
-        for b in &self.snapshot.banners {
+        for b in self.snapshot.banners.iter().chain(self.snapshot.warnings.iter()) {
             self.dismissed_banners.insert(b.key());
         }
+    }
+
+    pub fn snooze_limit(&mut self, kind: &str, target: &str, minutes: i64) {
+        let until = self.snapshot.now.max(now_secs()) + minutes.max(1) * 60;
+        let norm = normalize_target(kind, target);
+        for r in &mut self.snapshot.limits {
+            if r.kind == kind && normalize_target(&r.kind, &r.target) == norm {
+                r.snooze_until = until;
+            }
+        }
+        self.mutate(Command::SetLimitSnooze(target.to_string(), until));
+    }
+
+    pub fn update_limit_schedule(
+        &mut self,
+        kind: &str,
+        target: &str,
+        start_minute: i64,
+        end_minute: i64,
+        days_mask: i64,
+    ) {
+        let norm = normalize_target(kind, target);
+        let start = start_minute.clamp(0, 1440);
+        let end = end_minute.clamp(0, 1440);
+        let mask = days_mask.clamp(0, 127);
+        let found = self.snapshot.limits.iter_mut().find(|r| {
+            r.kind == kind && normalize_target(&r.kind, &r.target) == norm
+        });
+        let Some(rule) = found else { return };
+        rule.start_minute = start;
+        rule.end_minute = end;
+        rule.days_mask = mask;
+        let (target, kind, minutes) = (rule.target.clone(), rule.kind.clone(), rule.minutes);
+        self.mutate(Command::SetLimitSchedule(target, kind, minutes, start, end, mask));
+    }
+
+    pub fn add_goal(&mut self) {
+        let raw = self.goal_target.text.trim().to_string();
+        let Some(minutes) = self.goal_minutes.text.trim().parse::<i64>().ok().filter(|m| *m > 0) else {
+            return;
+        };
+        if raw.is_empty() {
+            return;
+        }
+        let target = if self.goal_kind == "site" { raw.to_lowercase() } else { raw };
+        let goal = Goal {
+            target: target.clone(),
+            kind: self.goal_kind.clone(),
+            minutes,
+            direction: self.goal_direction.clone(),
+        };
+        let key = goal.key();
+        if !self.snapshot.goals.iter().any(|g| g.key() == key) {
+            self.snapshot.goals.push(goal);
+        }
+        self.goal_target.replace_text("");
+        self.goal_minutes.replace_text("");
+        self.mutate(Command::SetGoal(
+            target,
+            self.goal_kind.clone(),
+            minutes,
+            self.goal_direction.clone(),
+        ));
+        self.refresh();
+    }
+
+    pub fn remove_goal(&mut self, target: &str) {
+        self.snapshot.goals.retain(|g| g.target != target);
+        self.snapshot.goal_progress.retain(|g| g.goal.target != target);
+        self.mutate(Command::RemoveGoal(target.to_string()));
+        self.refresh();
     }
 
     pub fn category_custom_color(&self, category: &str, dark: bool) -> rune::Color {
@@ -367,12 +461,16 @@ impl State {
         self.snapshot.categories.iter().find(|c| c.name == key)
     }
 
-    pub fn limit_for(&self, kind: &str, target: &str) -> Option<i64> {
+    pub fn limit_rule_for(&self, kind: &str, target: &str) -> Option<&LimitRule> {
+        let norm = normalize_target(kind, target);
         self.snapshot
             .limits
             .iter()
-            .find(|(t, k, _)| t == target && k == kind)
-            .map(|(_, _, m)| *m)
+            .find(|r| r.kind == kind && normalize_target(&r.kind, &r.target) == norm)
+    }
+
+    pub fn limit_for(&self, kind: &str, target: &str) -> Option<i64> {
+        self.limit_rule_for(kind, target).map(|r| r.minutes)
     }
 
     pub fn row_is_ignored(&self, kind: &str, target: &str) -> bool {
@@ -590,6 +688,11 @@ mod tests {
             "insight-longest-block",
             "insight-switches",
             "insight-night",
+            "insights-goals",
+            "insights-streaks",
+            "goal-card-category:media",
+            "goal-card-app:code",
+            "streak-site:youtube.com",
         ] {
             assert!(rt.find(key).is_some(), "missing insights key {key}");
         }
@@ -874,6 +977,70 @@ mod tests {
         assert!(rt.duplicate_keys().is_empty());
         click(&mut rt, "log-1");
         assert_eq!(rt.state.expanded_id, None);
+    }
+
+    #[test]
+    fn settings_schedule_editor_and_goals_editor_work() {
+        let mut state = State::default();
+        scene_settings(&mut state);
+        state.goal_target.replace_text("firefox");
+        state.goal_minutes.replace_text("180");
+        state.goal_kind = "app".into();
+        let mut rt = Runtime::new(state, ui::view, (1400.0, 900.0), Env { system_dark: false, scale: 1.0 });
+        rt.frame(0.0);
+        for key in [
+            "settings-goals",
+            "goal-add-target",
+            "goal-add-minutes",
+            "goal-kind-app",
+            "goal-kind-category",
+            "goal-kind-site",
+            "goal-dir-max",
+            "goal-dir-min",
+            "goal-add",
+            "goal-row-category:media",
+            "goal-remove-category:media",
+            "sched-editor-cat-1",
+            "sched-save-cat-1",
+            "sched-day-cat-1-0",
+            "sched-start-cat-1",
+            "sched-end-cat-1",
+        ] {
+            assert!(rt.find(key).is_some(), "missing settings key {key}");
+        }
+        assert!(rt.duplicate_keys().is_empty());
+        let before = rt.state.limit_rule_for("category", "media").unwrap().days_mask;
+        rt.update(|_, tx| tx.scroll_key_to("sched-day-cat-1-0", 0.0));
+        rt.frame(1.0 / 60.0);
+        click(&mut rt, "sched-day-cat-1-0");
+        let after = rt.state.limit_rule_for("category", "media").unwrap().days_mask;
+        assert_eq!(after, before ^ 1);
+        rt.update(|_, tx| tx.scroll_key_to("goal-add", 0.0));
+        rt.frame(1.0 / 60.0);
+        click(&mut rt, "goal-add");
+        assert!(rt.state.snapshot.goals.iter().any(|g| g.target == "firefox" && g.minutes == 180));
+        rt.frame(1.0 / 60.0);
+        rt.update(|_, tx| tx.scroll_key_to("goal-remove-app:firefox", 0.0));
+        rt.frame(1.0 / 60.0);
+        click(&mut rt, "goal-remove-app:firefox");
+        assert!(!rt.state.snapshot.goals.iter().any(|g| g.target == "firefox"));
+    }
+
+    #[test]
+    fn banner_snooze_hides_alert_and_keys_stay_unique() {
+        let mut state = State::default();
+        scene_overview(&mut state);
+        let mut rt = Runtime::new(state, ui::view, (1400.0, 900.0), Env { system_dark: false, scale: 1.0 });
+        rt.frame(0.0);
+        assert!(!rt.state.active_banners(Lang::Ar).is_empty());
+        assert!(!rt.state.active_warnings(Lang::Ar).is_empty());
+        assert!(rt.duplicate_keys().is_empty(), "duplicate keys: {:?}", rt.duplicate_keys());
+        assert!(rt.find("banner-snooze-site:youtube.com").is_some());
+        assert!(rt.find("banner-snooze-warn:app:steam").is_some());
+        click(&mut rt, "banner-snooze-site:youtube.com");
+        assert!(rt.state.active_banners(Lang::Ar).is_empty());
+        click(&mut rt, "banner-snooze-warn:app:steam");
+        assert!(rt.state.active_warnings(Lang::Ar).is_empty());
     }
 }
 

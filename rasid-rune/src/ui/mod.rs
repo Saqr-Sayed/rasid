@@ -37,9 +37,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .gap(10.0)
         .child(toolbar(s, p, lang));
 
-    let banners = s.active_banners(lang);
-    if !banners.is_empty() {
-        main = main.child(banner_row(&banners, p, lang));
+    let mut alerts = s.active_warnings(lang);
+    alerts.extend(s.active_banners(lang));
+    if !alerts.is_empty() {
+        main = main.child(banner_row(&alerts, p, lang));
     }
     main = main.child(body);
 
@@ -366,17 +367,34 @@ fn banner_row(
     lang: Lang,
 ) -> El {
     let mut col_banners = col().w_full().gap(6.0);
-    for (_, b) in banners {
-        let msg = format!("⚠ {}", b.label);
-        let dismiss = common::text_button("dismiss-banner", &t(lang, "app.banner.dismiss"), p, false)
-            .on_press(|s: &mut State| s.dismiss_banners());
+    for (key, b) in banners {
+        let msg = format!("{} {}", if b.warning { "◔" } else { "⚠" }, b.label);
+        let dismiss = common::text_button(
+            format!("dismiss-banner-{key}"),
+            &t(lang, "app.banner.dismiss"),
+            p,
+            false,
+        )
+        .on_press(|s: &mut State| s.dismiss_banners());
+        let kind_for_snooze = b.kind.clone();
+        let target_for_snooze = b.target.clone();
+        let snooze = common::text_button(
+            format!("banner-snooze-{key}"),
+            &t(lang, "app.banner.snooze"),
+            p,
+            false,
+        )
+        .on_press(move |s: &mut State| {
+            s.snooze_limit(&kind_for_snooze, &target_for_snooze, 60);
+        });
+        let tint = if b.warning { p.accent } else { p.danger };
         col_banners = col_banners.child(
             row()
                 .w_full()
                 .center_y()
                 .gap(8.0)
-                .fill(p.danger_soft)
-                .border(1.0, p.danger)
+                .fill(if b.warning { p.accent.alpha(0.10) } else { p.danger_soft })
+                .border(1.0, if b.warning { p.accent.alpha(0.45) } else { p.danger })
                 .radius(12.0)
                 .px(14.0)
                 .py(9.0)
@@ -384,10 +402,11 @@ fn banner_row(
                 .child(
                     text(msg)
                         .font(common::style(13.5, 700.0))
-                        .color(p.danger)
+                        .color(tint)
                         .grow(1.0)
                         .truncate(),
                 )
+                .child(snooze)
                 .child(dismiss),
         );
     }

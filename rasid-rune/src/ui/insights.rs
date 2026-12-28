@@ -60,6 +60,185 @@ fn option_value(pair: &Option<(String, i64)>, lang: Lang) -> (String, Option<Str
     }
 }
 
+
+fn goal_cards(s: &crate::State, p: Palette, lang: Lang) -> El {
+    let col_goals = col()
+        .key("insights-goals")
+        .w_full()
+        .gap(10.0)
+        .child(
+            text(t(lang, "insights.goals"))
+                .font(common::style(15.0, 800.0))
+                .color(p.ink),
+        );
+    if s.snapshot.goal_progress.is_empty() {
+        return col_goals.child(
+            text(t(lang, "insights.noGoals"))
+                .key("insights-no-goals")
+                .font(common::style(12.5, 500.0))
+                .color(p.ink_muted),
+        );
+    }
+    let mut cards = row().key("goal-cards").w_full().flex_wrap().gap(12.0);
+    for gp in &s.snapshot.goal_progress {
+        let key = gp.goal.key();
+        let label = if gp.goal.kind == "category" {
+            category_label(lang, &gp.goal.target)
+        } else {
+            gp.label.clone()
+        };
+        let direction = t(
+            lang,
+            if gp.goal.is_min() {
+                "settings.goals.direction.min"
+            } else {
+                "settings.goals.direction.max"
+            },
+        );
+        let usage = format!(
+            "{} / {}",
+            format_duration(Some(gp.used_secs.max(0))),
+            format_duration(Some(gp.goal.minutes * 60))
+        );
+        let status = t(lang, if gp.met { "insights.met" } else { "insights.notMet" });
+        let streak = if gp.streak == 1 {
+            crate::i18n::tf(lang, "insights.streakDayOne", &[])
+        } else {
+            crate::i18n::tf(lang, "insights.streakDays", &[("n", &gp.streak.to_string())])
+        };
+        let bar_color = if gp.met { p.positive } else { p.accent };
+        let fill_w = (180.0 * gp.percent as f32 / 100.0).clamp(0.0, 180.0);
+        let card = col()
+            .key(format!("goal-card-{key}"))
+            .w(240.0)
+            .min_h(136.0)
+            .grow(1.0)
+            .padding(16.0)
+            .radius(14.0)
+            .fill(p.surface_soft.alpha(0.55))
+            .border(1.0, p.border)
+            .gap(7.0)
+            .child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .gap(8.0)
+                    .child(
+                        text(label)
+                            .font(common::style(14.0, 800.0))
+                            .color(p.ink)
+                            .grow(1.0)
+                            .truncate(),
+                    )
+                    .child(
+                        text(direction)
+                            .font(common::style(11.0, 700.0))
+                            .color(p.ink_muted),
+                    ),
+            )
+            .child(
+                text(usage)
+                    .font(common::style(20.0, 800.0))
+                    .color(p.ink)
+                    .truncate(),
+            )
+            .child(
+                el()
+                    .w_full()
+                    .h(6.0)
+                    .radius(3.0)
+                    .fill(p.track)
+                    .child(el().w(fill_w).h(6.0).radius(3.0).fill(bar_color)),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .gap(8.0)
+                    .child(
+                        text(status)
+                            .font(common::style(12.0, 700.0))
+                            .color(if gp.met { p.positive } else { p.ink_muted })
+                            .grow(1.0),
+                    )
+                    .child(
+                        text(streak)
+                            .font(common::style(11.5, 600.0))
+                            .color(p.ink_muted),
+                    ),
+            );
+        cards = cards.child(card);
+    }
+    col_goals.child(cards)
+}
+
+fn limit_streak_cards(s: &crate::State, p: Palette, lang: Lang) -> El {
+    let col_streaks = col()
+        .key("insights-streaks")
+        .w_full()
+        .gap(10.0)
+        .child(
+            text(t(lang, "insights.streaks"))
+                .font(common::style(15.0, 800.0))
+                .color(p.ink),
+        );
+    if s.snapshot.limit_streaks.is_empty() {
+        return col_streaks.child(
+            text(t(lang, "insights.noStreaks"))
+                .key("insights-no-streaks")
+                .font(common::style(12.5, 500.0))
+                .color(p.ink_muted),
+        );
+    }
+    let mut cards = row().key("streak-cards").w_full().flex_wrap().gap(12.0);
+    for item in &s.snapshot.limit_streaks {
+        let key = format!("streak-{}:{}", item.kind, item.target);
+        let label = if item.kind == "category" {
+            category_label(lang, &item.target)
+        } else {
+            item.target.clone()
+        };
+        let days = if item.streak == 1 {
+            t(lang, "insights.streakDayOne")
+        } else {
+            crate::i18n::tf(lang, "insights.streakDays", &[("n", &item.streak.to_string())])
+        };
+        let limit = tf(
+            lang,
+            "insights.limitDaily",
+            &[("minutes", &item.minutes.to_string())],
+        );
+        cards = cards.child(
+            col()
+                .key(key)
+                .w(210.0)
+                .grow(1.0)
+                .gap(4.0)
+                .padding(14.0)
+                .radius(12.0)
+                .fill(p.surface_soft.alpha(0.55))
+                .border(1.0, p.border)
+                .child(
+                    text(label)
+                        .font(common::style(13.0, 700.0))
+                        .color(p.ink)
+                        .truncate(),
+                )
+                .child(
+                    text(days)
+                        .font(common::style(18.0, 800.0))
+                        .color(p.info),
+                )
+                .child(
+                    text(limit)
+                        .font(common::style(11.5, 600.0))
+                        .color(p.ink_muted),
+                ),
+        );
+    }
+    col_streaks.child(cards)
+}
+
 pub fn page(s: &crate::State, p: Palette, lang: Lang) -> El {
     let Some(ins) = s.snapshot.insights.as_ref() else {
         return col()
@@ -76,12 +255,24 @@ pub fn page(s: &crate::State, p: Palette, lang: Lang) -> El {
             .key("insights-page")
             .grow(1.0)
             .min_h(0.0)
-            .center()
+            .padding(20.0)
+            .gap(16.0)
             .child(
-                text(t(lang, "insights.empty"))
-                    .key("insights-empty")
-                    .font(common::style(14.5, 600.0))
-                    .color(p.ink_muted),
+                col()
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .scroll(ScrollSpec { stick_bottom: false })
+                    .gap(14.0)
+                    .padding(4.0)
+                    .child(
+                        text(t(lang, "insights.empty"))
+                            .key("insights-empty")
+                            .font(common::style(14.5, 600.0))
+                            .color(p.ink_muted),
+                    )
+                    .child(goal_cards(s, p, lang))
+                    .child(limit_streak_cards(s, p, lang)),
             );
     }
 
@@ -231,6 +422,8 @@ pub fn page(s: &crate::State, p: Palette, lang: Lang) -> El {
                 .gap(14.0)
                 .padding(4.0)
                 .child(hero)
-                .child(grid),
+                .child(grid)
+                .child(goal_cards(s, p, lang))
+                .child(limit_streak_cards(s, p, lang)),
         )
 }
