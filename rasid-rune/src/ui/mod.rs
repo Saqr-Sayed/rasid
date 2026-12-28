@@ -1,12 +1,13 @@
 mod analysis;
 mod common;
+mod insights;
 mod overview;
 mod settings;
 mod timeline;
 
 use rune::{Color, Cx, Cursor, Direction, El, LineCap, Path, Shape, ShapeGradient, SurfaceFit, canvas, col, el, row, text};
 
-use crate::i18n::{t, Lang};
+use crate::i18n::{t, tf, Lang};
 use crate::theme::{palette, Palette};
 use crate::{GroupBy, Period, State, View};
 
@@ -22,6 +23,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 
     let body: El = match s.view {
         View::Overview => overview::page(s, p, lang, dark),
+        View::Insights => insights::page(s, p, lang),
         View::Analysis => analysis::page(s, p, lang, dark),
         View::Timeline => timeline::page(s, p, lang, dark),
         View::Settings => settings::page(s, p, lang, dark),
@@ -148,6 +150,9 @@ fn icon(kind: &str, color: rune::Color) -> El {
             .line([4.0, 14.5], [4.0, 9.0], 2.2, LineCap::Round, color)
             .line([9.0, 14.5], [9.0, 4.5], 2.2, LineCap::Round, color)
             .line([14.0, 14.5], [14.0, 7.0], 2.2, LineCap::Round, color),
+        "insights" => Shape::new()
+            .stroke_svg("M 9 2.2 A 5.4 5.4 0 0 0 5.8 12.1 V 14 H 12.2 V 12.1 A 5.4 5.4 0 0 0 9 2.2 Z", 1.6, LineCap::Round, color)
+            .stroke_svg("M 6.8 16 H 11.2", 1.6, LineCap::Round, color),
         "timeline" => Shape::new()
             .stroke_svg("M 9 2.4 A 6.6 6.6 0 1 1 8.9 2.4", 1.7, LineCap::Round, color)
             .stroke_svg("M 9 5.4 V 9.2 L 11.7 10.7", 1.7, LineCap::Round, color),
@@ -204,6 +209,7 @@ fn sidebar(s: &State, p: Palette, lang: Lang) -> El {
 
     for (view, key, title_key) in [
         (View::Overview, "nav-overview", "overview.title"),
+        (View::Insights, "nav-insights", "insights.title"),
         (View::Analysis, "nav-analysis", "analysis.title"),
         (View::Timeline, "nav-timeline", "timeline.title"),
     ] {
@@ -212,6 +218,7 @@ fn sidebar(s: &State, p: Palette, lang: Lang) -> El {
             key,
             match view {
                 View::Overview => "overview",
+                View::Insights => "insights",
                 View::Analysis => "analysis",
                 _ => "timeline",
             },
@@ -275,6 +282,7 @@ fn toolbar(s: &State, p: Palette, lang: Lang) -> El {
 
     let (title_key, tag_key) = match s.view {
         View::Overview => ("overview.title", "app.tagline.overview"),
+        View::Insights => ("insights.title", "app.tagline.insights"),
         View::Analysis => ("analysis.title", "app.tagline.analysis"),
         _ => ("timeline.title", "app.tagline.timeline"),
     };
@@ -293,22 +301,63 @@ fn toolbar(s: &State, p: Palette, lang: Lang) -> El {
         );
     }
 
-    bar.child(
-        col()
-            .gap(1.0)
-            .child(
-                text(t(lang, title_key))
-                    .font(common::style(20.0, 900.0))
-                    .color(p.ink),
-            )
-            .child(
-                text(t(lang, tag_key))
-                    .font(common::style(11.5, 600.0))
-                    .color(p.ink_muted),
-            ),
-    )
-    .child(el().grow(1.0))
-    .child(period_group)
+    let mut bar = bar
+        .child(
+            col()
+                .gap(1.0)
+                .child(
+                    text(t(lang, title_key))
+                        .font(common::style(20.0, 900.0))
+                        .color(p.ink),
+                )
+                .child(
+                    text(t(lang, tag_key))
+                        .font(common::style(11.5, 600.0))
+                        .color(p.ink_muted),
+                ),
+        )
+        .child(el().grow(1.0));
+    if s.view != View::Insights {
+        bar = bar.child(period_group);
+    }
+    bar.child(focus_chip(s, p, lang))
+}
+
+fn focus_chip(s: &State, p: Palette, lang: Lang) -> El {
+    let active = s.snapshot.focus_active();
+    let remaining = (s.snapshot.focus_until - s.snapshot.now).max(0);
+    let clock = format!("{:02}:{:02}", remaining / 60, remaining % 60);
+    let label = if active {
+        tf(lang, "focus.remaining", &[("time", &clock)])
+    } else {
+        t(lang, "focus.start")
+    };
+    el()
+        .key("focus-toggle")
+        .role("button")
+        .label(label.clone())
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .px(13.0)
+        .py(8.0)
+        .radius(999.0)
+        .fill(if active { p.accent.alpha(0.16) } else { p.surface })
+        .border(1.0, if active { p.accent.alpha(0.55) } else { p.border })
+        .hover_fill(if active { p.accent.alpha(0.22) } else { p.surface_soft })
+        .press_fill(p.surface_soft)
+        .on_press(|s: &mut State| s.toggle_focus())
+        .child(
+            row()
+                .gap(6.0)
+                .center_y()
+                .child(el().size(8.0, 8.0).radius(4.0).fill(if active { p.accent } else { p.ink_muted }))
+                .child(
+                    text(label)
+                        .font(common::style(12.5, 800.0))
+                        .color(if active { p.accent } else { p.ink_muted }),
+                ),
+        )
 }
 
 fn banner_row(

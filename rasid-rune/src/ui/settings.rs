@@ -1050,13 +1050,43 @@ pub fn page(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
                         ),
                 )
         });
+        let mut focus_group = row()
+            .key("focus-duration-group")
+            .gap(2.0)
+            .padding(4.0)
+            .radius(999.0)
+            .fill(p.surface_soft)
+            .center_y();
+        for minutes in [25i64, 45, 60] {
+            let label = tf(lang, "focus.minutes", &[("n", &minutes.to_string())]);
+            focus_group = focus_group.child(
+                common::pill(
+                    format!("focus-minutes-{minutes}"),
+                    &label,
+                    s.snapshot.focus_minutes == minutes,
+                    p,
+                )
+                .on_press(move |s: &mut State| s.set_focus_minutes(minutes)),
+            );
+        }
+        let focus_col = col()
+            .key("settings-focus-col")
+            .gap(6.0)
+            .child(
+                text(t(lang, "focus.duration"))
+                    .font(common::style(13.0, 700.0))
+                    .color(p.ink_muted),
+            )
+            .child(focus_group);
         let mut general_row = row()
             .key("settings-general-row")
             .w_full()
+            .flex_wrap()
             .gap(36.0)
             .items_start()
             .child(language_col)
-            .child(theme_col);
+            .child(theme_col)
+            .child(focus_col);
         if let Some(startup_col) = startup_col {
             general_row = general_row.child(startup_col);
         }

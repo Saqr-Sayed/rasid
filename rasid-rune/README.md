@@ -9,6 +9,10 @@ and apricot/mint/periwinkle accents, a side rail, and a radial time breakdown.
 Cairo is embedded for Arabic/Latin text; the default language is Arabic (RTL),
 with dark/light/system themes and English in Settings.
 
+Features include a weekly **Insights** page (week-over-week totals, top app/site/
+category, peak hour, longest block, switches, night usage) and persistent
+**Focus** sessions (25/45/60 minutes, toolbar countdown, completion notice).
+
 Desktop integration: over-limit desktop notifications throttled to once per 10
 minutes per limit, and a Launch at login toggle in Settings. The daemon keeps
 tracking in the background when the window is closed.
@@ -31,5 +35,5 @@ Linux runtime libraries for the window: `libxkbcommon0`, `libwayland-client0`
 cargo run -p rasid-rune -- --snap /tmp/rasid-overview.png --scene overview --size 1400x900
 ```
 
-Scenes: `overview`, `overview-week`, `overview-month`, `analysis`,
+Scenes: `overview`, `overview-week`, `overview-month`, `insights`, `analysis`,
 `analysis-content`, `timeline`, `settings`, `english`, `dark`, `light`.

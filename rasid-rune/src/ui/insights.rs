@@ -1,0 +1,236 @@
+use rune::{Color, El, ScrollSpec, col, el, row, text};
+
+use super::common;
+use crate::i18n::{category_label, t, tf, Lang};
+use crate::logic::format::format_duration;
+use crate::theme::Palette;
+
+fn stat_card(
+    key: &'static str,
+    title: String,
+    value: String,
+    detail: Option<String>,
+    accent: Color,
+    p: Palette,
+) -> El {
+    let mut body = col()
+        .gap(6.0)
+        .child(
+            row()
+                .gap(8.0)
+                .center_y()
+                .child(el().size(8.0, 8.0).radius(4.0).fill(accent))
+                .child(
+                    text(title)
+                        .font(common::style(12.5, 700.0))
+                        .color(p.ink_muted),
+                ),
+        )
+        .child(
+            text(value)
+                .font(common::style(22.0, 800.0))
+                .color(p.ink)
+                .truncate(),
+        );
+    if let Some(detail) = detail {
+        body = body.child(
+            text(detail)
+                .font(common::style(12.0, 600.0))
+                .color(p.ink_muted)
+                .truncate(),
+        );
+    }
+    col()
+        .key(key)
+        .w(230.0)
+        .min_h(118.0)
+        .grow(1.0)
+        .padding(16.0)
+        .radius(14.0)
+        .fill(p.surface_soft.alpha(0.55))
+        .border(1.0, p.border)
+        .gap(6.0)
+        .child(body)
+}
+
+fn option_value(pair: &Option<(String, i64)>, lang: Lang) -> (String, Option<String>) {
+    match pair {
+        Some((label, secs)) => (label.clone(), Some(format_duration(Some(*secs)))),
+        None => (t(lang, "insights.none"), None),
+    }
+}
+
+pub fn page(s: &crate::State, p: Palette, lang: Lang) -> El {
+    let Some(ins) = s.snapshot.insights.as_ref() else {
+        return col()
+            .key("insights-loading")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .center()
+            .child(text("…").font(common::style(20.0, 600.0)).color(p.ink_muted));
+    };
+
+    if ins.week_total == 0 && ins.prev_week_total == 0 {
+        return common::panel(p)
+            .key("insights-page")
+            .grow(1.0)
+            .min_h(0.0)
+            .center()
+            .child(
+                text(t(lang, "insights.empty"))
+                    .key("insights-empty")
+                    .font(common::style(14.5, 600.0))
+                    .color(p.ink_muted),
+            );
+    }
+
+    let delta = ins.week_total - ins.prev_week_total;
+    let delta_text = if ins.prev_week_total == 0 {
+        t(lang, "insights.noPrev")
+    } else if delta == 0 {
+        format!("{} {}", t(lang, "insights.prevWeek"), format_duration(Some(ins.prev_week_total)))
+    } else {
+        let d = format_duration(Some(delta.abs()));
+        tf(
+            lang,
+            if delta > 0 { "insights.deltaUp" } else { "insights.deltaDown" },
+            &[("d", &d)],
+        )
+    };
+    let delta_color = if ins.prev_week_total == 0 || delta == 0 {
+        p.ink_muted
+    } else if delta > 0 {
+        p.accent_2
+    } else {
+        p.positive
+    };
+
+    let hero = col()
+        .key("insight-total")
+        .w_full()
+        .padding(18.0)
+        .radius(16.0)
+        .fill(p.surface_soft.alpha(0.55))
+        .border(1.0, p.border)
+        .gap(4.0)
+        .child(
+            text(t(lang, "insights.total"))
+                .font(common::style(13.0, 700.0))
+                .color(p.ink_muted),
+        )
+        .child(
+            text(format_duration(Some(ins.week_total.max(0))))
+                .font(common::style(34.0, 900.0))
+                .color(p.ink),
+        )
+        .child(
+            text(delta_text)
+                .font(common::style(13.0, 700.0))
+                .color(delta_color),
+        );
+
+    let (top_app, app_secs) = option_value(&ins.top_app, lang);
+    let (top_site, site_secs) = option_value(&ins.top_site, lang);
+    let top_cat = match &ins.top_category {
+        Some((cat, secs)) => (category_label(lang, cat), Some(format_duration(Some(*secs)))),
+        None => (t(lang, "insights.none"), None),
+    };
+    let (longest, longest_secs) = option_value(&ins.longest_block, lang);
+    let peak = ins
+        .peak_hour
+        .map(|h| format!("{h:02}:00"))
+        .unwrap_or_else(|| t(lang, "insights.none"));
+
+    let grid = row()
+        .key("insights-grid")
+        .w_full()
+        .flex_wrap()
+        .gap(12.0)
+        .child(stat_card(
+            "insight-active-days",
+            t(lang, "insights.activeDays"),
+            if ins.active_days == 1 {
+                t(lang, "insights.dayOne")
+            } else {
+                tf(lang, "insights.days", &[("n", &ins.active_days.to_string())])
+            },
+            None,
+            p.info,
+            p,
+        ))
+        .child(stat_card(
+            "insight-top-app",
+            t(lang, "insights.topApp"),
+            top_app,
+            app_secs,
+            p.accent,
+            p,
+        ))
+        .child(stat_card(
+            "insight-top-site",
+            t(lang, "insights.topSite"),
+            top_site,
+            site_secs,
+            p.accent_2,
+            p,
+        ))
+        .child(stat_card(
+            "insight-top-category",
+            t(lang, "insights.topCategory"),
+            top_cat.0,
+            top_cat.1,
+            p.positive,
+            p,
+        ))
+        .child(stat_card(
+            "insight-peak-hour",
+            t(lang, "insights.peakHour"),
+            peak,
+            None,
+            p.info,
+            p,
+        ))
+        .child(stat_card(
+            "insight-longest-block",
+            t(lang, "insights.longestBlock"),
+            longest_secs.unwrap_or_else(|| t(lang, "insights.none")),
+            Some(longest),
+            p.accent,
+            p,
+        ))
+        .child(stat_card(
+            "insight-switches",
+            t(lang, "insights.switches"),
+            ins.switches.to_string(),
+            None,
+            p.accent_2,
+            p,
+        ))
+        .child(stat_card(
+            "insight-night",
+            t(lang, "insights.night"),
+            format_duration(Some(ins.night_total.max(0))),
+            None,
+            p.info,
+            p,
+        ));
+
+    common::panel(p)
+        .key("insights-page")
+        .grow(1.0)
+        .min_h(0.0)
+        .padding(20.0)
+        .gap(16.0)
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec { stick_bottom: false })
+                .gap(14.0)
+                .padding(4.0)
+                .child(hero)
+                .child(grid),
+        )
+}

@@ -18,6 +18,8 @@ Everything stays in a single SQLite file on your computer. No account, no cloud,
 ## What you get
 
 - A daily, weekly, and monthly overview with averages and a week-by-week rhythm chart.
+- Weekly **Insights**: total time vs last week, top app/site/category, peak hour, longest block, app switches, and night usage.
+- **Focus sessions** from the toolbar with 25/45/60-minute lengths and a completion notification.
 - An activity timeline that you can filter by period and search.
 - Reports by category, app, site, and series/episode, plus a series tree for shows and films.
 - Daily limits per app, site, or category, with notifications that wait at least ten minutes before nudging you again.

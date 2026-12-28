@@ -14,6 +14,7 @@ use crate::dbus_client::{CategoryInfo, DataClient};
 use crate::i18n::{self, Lang};
 use crate::logic::dates;
 use crate::logic::format::event_duration;
+use crate::logic::insights::{compute_insights, InsightLog, Insights};
 use crate::logic::limits::{evaluate_limits, should_notify, DayLog};
 use crate::logic::overview::{
     compute_overview, ColumnData, ComputedOverview, OverviewPeriod,
@@ -31,6 +32,7 @@ pub struct QuerySpec {
     pub query: String,
     pub settings_open: bool,
     pub analysis_open: bool,
+    pub insights_open: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -155,6 +157,9 @@ pub struct Snapshot {
     pub site_overrides: Vec<(String, String)>,
     pub login_item_enabled: bool,
     pub login_item_supported: bool,
+    pub insights: Option<Insights>,
+    pub focus_until: i64,
+    pub focus_minutes: i64,
 }
 
 impl Snapshot {
@@ -182,12 +187,22 @@ impl Snapshot {
             && self.name_overrides == other.name_overrides
             && self.site_overrides == other.site_overrides
             && self.login_item_enabled == other.login_item_enabled
-            && self.login_item_supported == other.login_item_supported;
+            && self.login_item_supported == other.login_item_supported
+            && self.insights == other.insights
+            && self.focus_until == other.focus_until
+            && self.focus_minutes == other.focus_minutes;
         if !same {
             return false;
         }
         self.now == other.now
-            || !(self.has_ongoing_row() || other.has_ongoing_row())
+            || !(self.has_ongoing_row()
+                || other.has_ongoing_row()
+                || self.focus_active()
+                || other.focus_active())
+    }
+
+    pub fn focus_active(&self) -> bool {
+        self.focus_until > self.now
     }
 
     fn has_ongoing_row(&self) -> bool {
@@ -227,6 +242,8 @@ pub enum Command {
     Unarchive(String, String),
     RenameSeries(String, String),
     SetLoginItem(bool),
+    SetFocusUntil(i64),
+    SetFocusMinutes(i64),
 }
 
 impl Command {
@@ -263,6 +280,12 @@ impl Command {
             Command::RenameSeries(old, new) => client.rename_series(&old, &new).await,
             Command::SetLoginItem(enabled) => {
                 let _ = rune::set_login_item(enabled);
+            }
+            Command::SetFocusUntil(until) => {
+                client.set_setting("focus_until", &until.max(0).to_string()).await;
+            }
+            Command::SetFocusMinutes(minutes) => {
+                client.set_setting("focus_minutes", &minutes.to_string()).await;
             }
         }
     }
@@ -338,6 +361,33 @@ fn month_num(ts: i64) -> u32 {
         .single()
         .map(|dt| dt.month())
         .unwrap_or(1)
+}
+
+pub const DEFAULT_FOCUS_MINUTES: i64 = 45;
+
+/// Focus duration stored in settings; invalid or out-of-range values fall back to 45 minutes.
+pub fn parse_focus_minutes(raw: Option<&str>) -> i64 {
+    match raw.and_then(|v| v.trim().parse::<i64>().ok()) {
+        Some(m) if (15..=120).contains(&m) => m,
+        _ => DEFAULT_FOCUS_MINUTES,
+    }
+}
+
+pub fn focus_expired(until: i64, now: i64) -> bool {
+    until > 0 && now >= until
+}
+
+fn to_insight_log(e: &LogEntry) -> InsightLog {
+    InsightLog {
+        app_name: e.app_name.clone(),
+        friendly_name: e.friendly_name.clone(),
+        site: e.site.clone(),
+        site_friendly: e.site_friendly.clone(),
+        category: e.category.clone(),
+        event_type: e.event_type.clone(),
+        start_time: e.start_time,
+        duration: e.duration,
+    }
 }
 
 fn to_day_log(e: &LogEntry) -> DayLog {
@@ -433,6 +483,9 @@ pub async fn fetch_snapshot(
     let (y_from, y_to) = dates::year_range(sel_mid);
     let (h_from, _) = dates::day_range(dates::days_of_week(8)[0]);
     let (_, h_to) = dates::day_range(dates::days_of_week(1)[6]);
+    let prev_week = dates::days_of_week(1);
+    let (i_from, _) = dates::day_range(prev_week[0]);
+    let (_, i_to) = dates::day_range(cur[6]);
     let y_key = year_of(sel_mid);
 
     let need_year = !cache.year_loaded || cache.year_key != y_key;
@@ -496,6 +549,13 @@ pub async fn fetch_snapshot(
                         Vec::new()
                     }
                 },
+                async {
+                    if spec.insights_open {
+                        client.get_timeline(i_from, i_to).await
+                    } else {
+                        Vec::new()
+                    }
+                },
             )
         },
         async {
@@ -503,6 +563,8 @@ pub async fn fetch_snapshot(
                 client.get_setting("lang"),
                 client.get_setting("theme"),
                 client.get_categories(),
+                client.get_setting("focus_until"),
+                client.get_setting("focus_minutes"),
             )
         },
         async {
@@ -525,8 +587,8 @@ pub async fn fetch_snapshot(
             }
         },
     );
-    let (limits, day, today_extra, week, cur_week, month, now_month, year_new, hist_new) = ranges;
-    let (lang_setting, theme_setting, categories) = meta;
+    let (limits, day, today_extra, week, cur_week, month, now_month, year_new, hist_new, insight_entries) = ranges;
+    let (lang_setting, theme_setting, categories, focus_until_raw, focus_minutes_raw) = meta;
     let (report_new, content_new) = analysis;
     if need_year {
         cache.year_key = y_key;
@@ -612,6 +674,13 @@ pub async fn fetch_snapshot(
         &limits,
         now,
     );
+    let insights = if spec.insights_open {
+        let logs: Vec<InsightLog> = insight_entries.iter().map(to_insight_log).collect();
+        let week_start = dates::start_of_day(cur[0]);
+        Some(compute_insights(&logs, week_start, now))
+    } else {
+        None
+    };
 
     if spec.settings_open && !cache.settings_was_open {
         cache.settings_stale = true;
@@ -714,6 +783,9 @@ pub async fn fetch_snapshot(
         site_overrides: cache.site_overrides.clone(),
         login_item_enabled: false,
         login_item_supported: false,
+        insights,
+        focus_until: focus_until_raw.trim().parse::<i64>().unwrap_or(0).max(0),
+        focus_minutes: parse_focus_minutes(Some(&focus_minutes_raw)),
     }
 }
 
@@ -784,6 +856,12 @@ pub fn spawn_worker(handle: AppHandle<State>, initial_spec: QuerySpec) -> Unboun
                         snap.login_item_enabled = login_enabled;
                         snap.login_item_supported = login_supported;
                         let lang = i18n::resolve_lang(&snap.lang_setting);
+                        let mut focus_finished = false;
+                        if focus_expired(snap.focus_until, snap.now) {
+                            snap.focus_until = 0;
+                            client.set_setting("focus_until", "0").await;
+                            focus_finished = notified_once;
+                        }
                         // Match Tauri: the initial load is quiet; alerts fire on later refreshes.
                         let due = if notified_once {
                             due_limit_notifications(
@@ -809,6 +887,16 @@ pub fn spawn_worker(handle: AppHandle<State>, initial_spec: QuerySpec) -> Unboun
                                 .body(body)
                                 .group("limits")
                                 .sound(true);
+                            rune_notify::post(&notification);
+                        }
+                        if focus_finished {
+                            let notification = Notification::new(
+                                "focus:done",
+                                i18n::t(lang, "app.brand"),
+                            )
+                            .body(i18n::t(lang, "focus.completed"))
+                            .group("focus")
+                            .sound(true);
                             rune_notify::post(&notification);
                         }
                     }
@@ -1073,6 +1161,24 @@ pub fn demo_snapshot(lang_en: bool, view: View, period: Period, group: GroupBy) 
         }
     }
 
+    let insight_logs: Vec<InsightLog> = logs
+        .iter()
+        .map(|l| InsightLog {
+            app_name: l.app_name.clone(),
+            friendly_name: l.friendly_name.clone(),
+            site: l.site.clone(),
+            site_friendly: l.site_friendly.clone(),
+            category: l.category.clone(),
+            event_type: l.event_type.clone(),
+            start_time: l.start_time,
+            duration: l.duration,
+        })
+        .collect();
+    let insights = compute_insights(
+        &insight_logs,
+        dates::start_of_day(days[0]),
+        now,
+    );
     let _ = (view, sel_mid);
 
     Snapshot {
@@ -1116,6 +1222,9 @@ pub fn demo_snapshot(lang_en: bool, view: View, period: Period, group: GroupBy) 
         site_overrides: vec![("github.com".into(), "GitHub".into())],
         login_item_enabled: false,
         login_item_supported: true,
+        insights: Some(insights),
+        focus_until: 0,
+        focus_minutes: DEFAULT_FOCUS_MINUTES,
     }
 }
 
@@ -1166,6 +1275,7 @@ mod tests {
             query: String::new(),
             settings_open: false,
             analysis_open: false,
+            insights_open: false,
         };
         let snap = fetch_snapshot(&client, &spec, &mut HeavyCache::default()).await;
         assert_eq!(snap.lang_setting, "en");
@@ -1184,6 +1294,7 @@ mod tests {
             query: String::new(),
             settings_open: false,
             analysis_open: false,
+            insights_open: false,
         };
         let mut cache = HeavyCache::default();
         let snap = fetch_snapshot(&client, &spec, &mut cache).await;
@@ -1220,6 +1331,7 @@ mod tests {
             query: String::new(),
             settings_open: true,
             analysis_open: false,
+            insights_open: false,
         };
         let mut cache = HeavyCache::default();
         let snap = fetch_snapshot(&client, &spec, &mut cache).await;
@@ -1287,6 +1399,7 @@ mod tests {
             query: String::new(),
             settings_open: false,
             analysis_open: true,
+            insights_open: false,
         };
         let snap = fetch_snapshot(&client, &spec, &mut HeavyCache::default()).await;
         assert_eq!(snap.overview.as_ref().map(|o| o.card1_total), Some(300));
@@ -1327,6 +1440,7 @@ mod tests {
             query: String::new(),
             settings_open: false,
             analysis_open: false,
+            insights_open: false,
         };
         let mut cache = HeavyCache::default();
         let snap = fetch_snapshot(&client, &spec, &mut cache).await;
@@ -1379,6 +1493,7 @@ mod tests {
             query: String::new(),
             settings_open: false,
             analysis_open: false,
+            insights_open: false,
         };
         let snap = fetch_snapshot(&client, &spec, &mut HeavyCache::default()).await;
         assert!(snap.banners.is_empty());
@@ -1405,6 +1520,7 @@ mod tests {
             query: String::new(),
             settings_open: false,
             analysis_open: false,
+            insights_open: false,
         };
         let mut cache = HeavyCache::default();
         let first = fetch_snapshot(&client, &spec, &mut cache).await;
@@ -1472,4 +1588,90 @@ mod tests {
         assert!(msg[0].1.contains("وسائط"));
         assert!(msg[0].1.contains("120"));
     }
+
+    #[test]
+    fn focus_expiry_and_minutes_validation() {
+        assert!(focus_expired(100, 100));
+        assert!(focus_expired(100, 150));
+        assert!(!focus_expired(0, 150));
+        assert!(!focus_expired(200, 150));
+        assert_eq!(parse_focus_minutes(None), DEFAULT_FOCUS_MINUTES);
+        assert_eq!(parse_focus_minutes(Some("10")), DEFAULT_FOCUS_MINUTES);
+        assert_eq!(parse_focus_minutes(Some("999")), DEFAULT_FOCUS_MINUTES);
+        assert_eq!(parse_focus_minutes(Some("60")), 60);
+    }
+
+    #[tokio::test]
+    async fn focus_settings_populate_snapshot() {
+        let path = std::env::temp_dir().join(format!("rasid-rune-focus-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let client = DataClient::local(Arc::new(Db::open(&path)));
+        Command::SetFocusMinutes(60).apply(&client).await;
+        Command::SetFocusUntil(123456).apply(&client).await;
+        let spec = QuerySpec {
+            period: Period::Day,
+            selected_day: 0,
+            week_offset: 0,
+            group: GroupBy::Category,
+            query: String::new(),
+            settings_open: false,
+            analysis_open: false,
+            insights_open: false,
+        };
+        let snap = fetch_snapshot(&client, &spec, &mut HeavyCache::default()).await;
+        assert_eq!(snap.focus_minutes, 60);
+        assert_eq!(snap.focus_until, 123456);
+        Command::SetFocusMinutes(999).apply(&client).await;
+        let snap = fetch_snapshot(&client, &spec, &mut HeavyCache::default()).await;
+        assert_eq!(snap.focus_minutes, DEFAULT_FOCUS_MINUTES);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn insights_data_loads_only_when_insights_open() {
+        let path = std::env::temp_dir().join(format!("rasid-rune-insights-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let db = Arc::new(Db::open(&path));
+        let client = DataClient::local(db.clone());
+        let event = rasid_core::db::LogEvent {
+            event_type: "app",
+            category: "productivity",
+            media_kind: "",
+            friendly: "Editor",
+            site: "",
+            site_friendly: "",
+            series: "",
+            episode: "",
+            app: "editor",
+            title: "main.rs",
+        };
+        let today = dates::start_of_day(now_secs());
+        let prev_week = dates::days_of_week(1);
+        db.insert_log(&event, prev_week[0] + 100);
+        db.close_dangling(prev_week[0] + 400);
+        db.insert_log(&event, today + 100);
+        db.close_dangling(today + 400);
+        let mut spec = QuerySpec {
+            period: Period::Day,
+            selected_day: 0,
+            week_offset: 0,
+            group: GroupBy::Category,
+            query: String::new(),
+            settings_open: false,
+            analysis_open: false,
+            insights_open: false,
+        };
+        let mut cache = HeavyCache::default();
+        let snap = fetch_snapshot(&client, &spec, &mut cache).await;
+        assert!(snap.insights.is_none());
+
+        spec.insights_open = true;
+        let snap = fetch_snapshot(&client, &spec, &mut cache).await;
+        let got = snap.insights.expect("insights loaded");
+        assert_eq!(got.week_total, 300);
+        assert_eq!(got.prev_week_total, 300);
+        assert_eq!(got.top_app, Some(("Editor".into(), 300)));
+        let _ = std::fs::remove_file(&path);
+    }
+
 }

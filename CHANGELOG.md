@@ -10,6 +10,9 @@ All notable changes to Rasid, per release (tags `v1`, `v2`, …).
 - Remove the Tauri/Vue frontend and the GTK prototype; Rasid is Linux-only again.
 - Add declarative overview, calmer settings layouts, and background refresh
   optimisations.
+- Add a weekly **Insights** view (comparison with last week, top app/site/
+  category, peak hour, longest block, switches, night usage) and persistent
+  **Focus** sessions with a toolbar countdown and completion notification.
 
 ## v1 — 2026-08-15
 

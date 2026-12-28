@@ -23,6 +23,7 @@ use crate::logic::dates;
 pub enum View {
     #[default]
     Overview,
+    Insights,
     Analysis,
     Timeline,
     Settings,
@@ -177,6 +178,7 @@ impl State {
             query: if self.view == View::Timeline { self.searched.text.clone() } else { String::new() },
             settings_open: self.view == View::Settings,
             analysis_open: self.view == View::Analysis,
+            insights_open: self.view == View::Insights,
         }
     }
 
@@ -232,8 +234,8 @@ impl State {
         if self.view == view {
             return;
         }
-        let crossed_on_demand = matches!(self.view, View::Settings | View::Analysis)
-            || matches!(view, View::Settings | View::Analysis);
+        let crossed_on_demand = matches!(self.view, View::Settings | View::Analysis | View::Insights)
+            || matches!(view, View::Settings | View::Analysis | View::Insights);
         let crossed_active_search = (self.view == View::Timeline || view == View::Timeline)
             && !self.searched.text.trim().is_empty();
         self.view = view;
@@ -319,6 +321,24 @@ impl State {
     pub fn set_theme(&mut self, value: &str) {
         self.theme_setting = value.to_string();
         self.mutate(Command::SetTheme(value.to_string()));
+    }
+
+    pub fn toggle_focus(&mut self) {
+        if self.snapshot.focus_active() {
+            self.snapshot.focus_until = 0;
+            self.mutate(Command::SetFocusUntil(0));
+        } else {
+            let now = now_secs();
+            let until = now + self.snapshot.focus_minutes * 60;
+            self.snapshot.now = now;
+            self.snapshot.focus_until = until;
+            self.mutate(Command::SetFocusUntil(until));
+        }
+    }
+
+    pub fn set_focus_minutes(&mut self, minutes: i64) {
+        self.snapshot.focus_minutes = minutes;
+        self.mutate(Command::SetFocusMinutes(minutes));
     }
 
     pub fn dismiss_banners(&mut self) {
@@ -424,6 +444,9 @@ fn scene_overview_week(s: &mut State) {
 fn scene_overview_month(s: &mut State) {
     seed_scene(s, View::Overview, Period::Month, GroupBy::Category, false, "dark");
 }
+fn scene_insights(s: &mut State) {
+    seed_scene(s, View::Insights, Period::Day, GroupBy::Category, false, "dark");
+}
 fn scene_analysis(s: &mut State) {
     seed_scene(s, View::Analysis, Period::Day, GroupBy::Category, false, "dark");
 }
@@ -461,6 +484,7 @@ pub fn app() -> App<State> {
             ("overview", scene_overview),
             ("overview-week", scene_overview_week),
             ("overview-month", scene_overview_month),
+            ("insights", scene_insights),
             ("analysis", scene_analysis),
             ("analysis-content", scene_analysis_content),
             ("timeline", scene_timeline),
@@ -549,6 +573,62 @@ mod tests {
     }
 
     #[test]
+    fn insights_view_renders_cards_and_navigation() {
+        let mut state = State::default();
+        scene_overview(&mut state);
+        let mut rt = Runtime::new(state, ui::view, (1400.0, 900.0), Env { system_dark: false, scale: 1.0 });
+        rt.frame(0.0);
+        click(&mut rt, "nav-insights");
+        assert_eq!(rt.state.view, View::Insights);
+        for key in [
+            "insights-page",
+            "insight-total",
+            "insight-top-app",
+            "insight-top-site",
+            "insight-top-category",
+            "insight-peak-hour",
+            "insight-longest-block",
+            "insight-switches",
+            "insight-night",
+        ] {
+            assert!(rt.find(key).is_some(), "missing insights key {key}");
+        }
+        assert!(rt.duplicate_keys().is_empty());
+        assert!(rt.find("period-day").is_none(), "period pills hidden on insights");
+    }
+
+    #[test]
+    fn focus_toolbar_and_settings_duration_update_state() {
+        let mut state = State::default();
+        scene_overview(&mut state);
+        let mut rt = Runtime::new(state, ui::view, (1400.0, 900.0), Env { system_dark: false, scale: 1.0 });
+        rt.frame(0.0);
+        assert!(rt.find("focus-toggle").is_some());
+        click(&mut rt, "focus-toggle");
+        assert!(rt.state.snapshot.focus_until > rt.state.snapshot.now);
+        assert!(rt.state.snapshot.focus_active());
+        click(&mut rt, "focus-toggle");
+        assert_eq!(rt.state.snapshot.focus_until, 0);
+
+        click(&mut rt, "nav-settings");
+        assert!(rt.find("focus-minutes-60").is_some());
+        click(&mut rt, "focus-minutes-60");
+        assert_eq!(rt.state.snapshot.focus_minutes, 60);
+        assert!(rt.duplicate_keys().is_empty());
+    }
+
+    #[test]
+    fn active_focus_forces_redraw_each_tick() {
+        let mut s = State::default();
+        let mut snap = data::demo_snapshot(false, View::Overview, Period::Day, GroupBy::Category);
+        snap.focus_until = snap.now + 60;
+        assert!(s.apply_snapshot(snap.clone()));
+        let mut later = snap.clone();
+        later.now += 5;
+        assert!(s.apply_snapshot(later));
+    }
+
+    #[test]
     fn navigation_and_period_changes_update_state() {
         let mut s = State::default();
         scene_overview(&mut s);
@@ -570,8 +650,11 @@ mod tests {
         assert_eq!(s.query_spec().query, "rust");
         s.switch_view(View::Overview);
         assert_eq!(s.query_spec().query, "");
+        s.switch_view(View::Insights);
+        assert!(s.query_spec().insights_open);
         s.switch_view(View::Analysis);
         assert!(s.query_spec().analysis_open);
+        assert!(!s.query_spec().insights_open);
         s.switch_view(View::Settings);
         assert!(!s.query_spec().analysis_open);
         assert!(s.query_spec().settings_open);
