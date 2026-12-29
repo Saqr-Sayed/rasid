@@ -1,21 +1,21 @@
-#[cfg(unix)] mod dbus_api;
-#[cfg(unix)] mod gnome;
-#[cfg(unix)] mod logind;
-#[cfg(unix)] mod mpris;
-#[cfg(unix)] mod summary;
-#[cfg(unix)] mod systemd;
+#[cfg(target_os = "linux")] mod dbus_api;
+#[cfg(target_os = "linux")] mod gnome;
+#[cfg(target_os = "linux")] mod logind;
+#[cfg(target_os = "linux")] mod mpris;
+#[cfg(target_os = "linux")] mod summary;
+#[cfg(target_os = "linux")] mod systemd;
 
-#[cfg(unix)] use std::path::PathBuf;
-#[cfg(unix)] use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(unix)] use std::sync::Arc;
-#[cfg(unix)] use std::time::Duration;
+#[cfg(target_os = "linux")] use std::path::PathBuf;
+#[cfg(target_os = "linux")] use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(target_os = "linux")] use std::sync::Arc;
+#[cfg(target_os = "linux")] use std::time::Duration;
 
-#[cfg(unix)] use rasid_core::db::Db;
-#[cfg(unix)] use rasid_core::tracker::{run_tracker_loop, unix_now, SysEvents, WindowSource};
-#[cfg(unix)] use rasid_core::watcher::spawn_file_watcher;
-#[cfg(unix)] use gnome::GnomeBackend;
+#[cfg(target_os = "linux")] use rasid_core::db::Db;
+#[cfg(target_os = "linux")] use rasid_core::tracker::{run_tracker_loop, unix_now, SysEvents, WindowSource};
+#[cfg(target_os = "linux")] use rasid_core::watcher::spawn_file_watcher;
+#[cfg(target_os = "linux")] use gnome::GnomeBackend;
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn pick_backend() -> Option<impl WindowSource> {
     if let Some(g) = GnomeBackend::new() {
         println!("GNOME Shell extension backend active");
@@ -26,7 +26,7 @@ fn pick_backend() -> Option<impl WindowSource> {
 
 /// The daemon starts at login before gnome-shell finishes loading extensions,
 /// so retry until the Rasid extension owns its bus name.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn wait_for_backend() -> impl WindowSource {
     let mut attempt = 0u32;
     loop {
@@ -42,7 +42,7 @@ fn wait_for_backend() -> impl WindowSource {
 }
 
 /// System boot time in unix seconds, from /proc/stat. 0 on any failure.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn boot_time() -> i64 {
     let Ok(stat) = std::fs::read_to_string("/proc/stat") else { return 0 };
     for line in stat.lines() {
@@ -55,7 +55,7 @@ fn boot_time() -> i64 {
 
 /// مراقبة مجلدات XDG للمستخدم (Desktop/Documents/Downloads/Pictures/Videos/Music)
 /// عبر المراقب المشترك في rasid-core (يستخدمه أيضاً مسار ويندوز داخل التطبيق).
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn watch_files(db: Arc<Db>) {
     let home = dirs::home_dir().unwrap_or_default();
     let dirs: Vec<PathBuf> = ["Desktop", "Documents", "Downloads", "Pictures", "Videos", "Music"]
@@ -66,7 +66,7 @@ fn watch_files(db: Arc<Db>) {
     spawn_file_watcher(db, dirs);
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[tokio::main]
 async fn main() {
     println!("Rasid daemon starting...");
@@ -126,7 +126,7 @@ async fn main() {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(not(target_os = "linux"))]
 fn main() {
     eprintln!("rasid-daemon is only supported on Linux");
     std::process::exit(1);

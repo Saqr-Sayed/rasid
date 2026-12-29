@@ -23,9 +23,12 @@ chrono = { version = "0.4", features = ["serde"] }
 dirs = "5"
 rusqlite = { version = "0.31", features = ["bundled"] }
 
-# zbus 4.4's Windows backend misses a windows-sys feature; Windows uses local SQLite.
-[target.'cfg(not(target_os = "windows"))'.dependencies]
+# zbus 4.4's Windows backend misses a windows-sys feature; Windows and macOS use local SQLite.
+[target.'cfg(target_os = "linux")'.dependencies]
 zbus = "4"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+rune-objc = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", features = ["app-kit", "foundation"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading"] }

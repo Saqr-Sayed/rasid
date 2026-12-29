@@ -1029,6 +1029,7 @@ dependencies = [
  "rasid-core",
  "rune",
  "rune-notify",
+ "rune-objc",
  "rusqlite",
  "serde",
  "serde_json",

@@ -3,7 +3,7 @@ name = "rasid-daemon"
 version = "1.0.0"
 edition = "2021"
 
-[target.'cfg(unix)'.dependencies]
+[target.'cfg(target_os = "linux")'.dependencies]
 rasid-core = { path = "../rasid-core" }
 chrono = "0.4"
 serde = { version = "1", features = ["derive"] }

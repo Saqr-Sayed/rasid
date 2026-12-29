@@ -84,7 +84,7 @@ impl From<(i64, String, String, i64, i64, i64)> for CategoryInfo {
 ///
 /// The daemon owns [`DAEMON_SERVICE`]; [`LEGACY_SERVICE`] is only used as a
 /// client-side fallback for daemons predating the activation split.
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
 #[zbus::proxy(
     interface = "com.saqr.rasid",
     default_service = "com.saqr.rasid.Daemon",
@@ -176,7 +176,7 @@ trait RasidBus {
 /// this helper targets either name so callers can try the current name first
 /// and fall back to [`LEGACY_SERVICE`]. Returns `None` when the proxy cannot
 /// be built; "name has no owner" still surfaces at method-call time.
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
 async fn proxy_on<'a>(
     conn: &'a zbus::Connection,
     service: &'static str,
@@ -190,7 +190,7 @@ async fn proxy_on<'a>(
 }
 
 /// Preferred service first, the other as fallback.
-#[cfg_attr(target_os = "windows", allow(dead_code))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn service_order(preferred: &'static str) -> [&'static str; 2] {
     if preferred == DAEMON_SERVICE {
         [DAEMON_SERVICE, LEGACY_SERVICE]
@@ -201,7 +201,7 @@ fn service_order(preferred: &'static str) -> [&'static str; 2] {
 
 /// Try `proxy.$method` on the service that answered at connect time first,
 /// then on the other name. Returns the first successful result.
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
 macro_rules! try_both {
     ($conn:expr, $preferred:expr, $method:ident($($arg:expr),*)) => {{
         let mut result = None;
@@ -222,7 +222,7 @@ macro_rules! try_both {
 ///
 /// `$method($args)` is invoked on a fresh proxy and awaited while the proxy
 /// is alive; `$local` receives `&Db`. Both arms must evaluate to the same type.
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
 macro_rules! call {
     ($self:expr, $method:ident($($arg:expr),*), $local:expr) => {{
         if let Some(conn) = &$self.conn {
@@ -234,7 +234,7 @@ macro_rules! call {
     }};
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(not(target_os = "linux"))]
 macro_rules! call {
     ($self:expr, $method:ident($($arg:expr),*), $local:expr) => {{
         $local($self.local.as_ref())
@@ -283,14 +283,14 @@ pub fn log_to_row(e: &LogEntry) -> Row {
 /// Data source: live daemon over D-Bus, or the local database directly.
 #[derive(Clone)]
 pub struct DataClient {
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
     conn: Option<zbus::Connection>,
     /// Bus name that answered the ping at [`DataClient::connect`] time
     /// ([`DAEMON_SERVICE`] or [`LEGACY_SERVICE`]). Method calls still try both
     /// names per call (see `try_both!`); this hint only picks which name
     /// [`DataClient::watch_window_changed`] subscribes on, since a signal
     /// subscription blocks and cannot try-then-fallback.
-    #[cfg_attr(target_os = "windows", allow(dead_code))]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     service: &'static str,
     local: Arc<Db>,
 }
@@ -303,11 +303,11 @@ impl DataClient {
     /// pre-split daemon is still detected.
     pub async fn connect() -> Self {
         let local = Arc::new(Db::new());
-        #[cfg(target_os = "windows")]
+        #[cfg(not(target_os = "linux"))]
         {
             Self::local(local)
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(target_os = "linux")]
         {
             let live: Option<(zbus::Connection, &'static str)> =
                 match zbus::Connection::session().await {
@@ -343,7 +343,7 @@ impl DataClient {
     /// Force local-DB mode (tests, embedders).
     pub fn local(db: Arc<Db>) -> Self {
         Self {
-            #[cfg(not(target_os = "windows"))]
+            #[cfg(target_os = "linux")]
             conn: None,
             service: DAEMON_SERVICE,
             local: db,
@@ -351,13 +351,13 @@ impl DataClient {
     }
 
     /// True when talking to the live daemon.
-    #[cfg(target_os = "windows")]
+    #[cfg(not(target_os = "linux"))]
     pub fn is_live(&self) -> bool {
         false
     }
 
     /// True when talking to the live daemon.
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
     pub fn is_live(&self) -> bool {
         self.conn.is_some()
     }
@@ -367,10 +367,10 @@ impl DataClient {
     /// Subscribes on the bus name that answered the ping at connect time
     /// (see [`DataClient::connect`]); if that subscription cannot be set up,
     /// tries the other name once.
-    #[cfg(target_os = "windows")]
+    #[cfg(not(target_os = "linux"))]
     pub async fn watch_window_changed<F: FnMut()>(&self, _on_change: F) {}
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
     pub async fn watch_window_changed<F: FnMut()>(&self, mut on_change: F) {
         use zbus::export::futures_util::StreamExt;
         let Some(conn) = self.conn.as_ref() else {
@@ -462,7 +462,7 @@ impl DataClient {
     }
 
     pub async fn get_summary_logs(&self, from: i64, to: i64) -> Vec<crate::logic::limits::DayLog> {
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(target_os = "linux")]
         {
         if let Some(conn) = &self.conn {
             let other = if self.service == DAEMON_SERVICE { LEGACY_SERVICE } else { DAEMON_SERVICE };
@@ -507,7 +507,7 @@ impl DataClient {
         // Tries the bus name that answered the ping at connect time first,
         // then the other name (avoids a dead round-trip per query against
         // a name with no owner on every 5s tick).
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(target_os = "linux")]
         {
         if let Some(conn) = &self.conn {
             let other = if self.service == DAEMON_SERVICE {
@@ -528,7 +528,7 @@ impl DataClient {
     }
 
     pub async fn search(&self, query: &str) -> Vec<LogEntry> {
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(target_os = "linux")]
         {
         if let Some(conn) = &self.conn {
             let other = if self.service == DAEMON_SERVICE {
@@ -753,7 +753,7 @@ impl DataClient {
         // bus-first/local-fallback flow instead of using `call!`.
         // Tries the bus name that answered the ping at connect time first,
         // then the other name.
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(target_os = "linux")]
         {
         if let Some(conn) = &self.conn {
             let other = if self.service == DAEMON_SERVICE {
