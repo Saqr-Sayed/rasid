@@ -68,3 +68,28 @@ cargo run -p rasid-rune -- --snap /tmp/rasid-overview.png --scene overview --siz
 ```
 
 See `rasid-rune/README.md` for scenes, headless scripts and desktop integration.
+
+## Windows
+
+### Build
+
+Prerequisites: Rust 1.99.1 via rustup and the MSVC C++ build tools (Visual Studio
+Build Tools with the Desktop development with C++ workload). No Linux packages
+or separate daemon are needed.
+
+```powershell
+cargo build --release -p rasid-rune
+```
+
+Output:
+- `target\release\rasid-rune.exe` — native Rune desktop frontend with the
+  tracker running in-process and a tray icon
+
+Release asset: `rasid-<tag>-windows-x86_64.exe` (unsigned; users may need to
+allow it in SmartScreen).
+
+At runtime the target machine needs the Microsoft Visual C++ Redistributable
+for the MSVC toolchain. There is no Windows installer or background service:
+launch the exe directly, enable **Launch at login** in Settings for autostart,
+and close the window to keep tracking from the tray. Data lives at
+`%LOCALAPPDATA%\rasid\activity.db`.

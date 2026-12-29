@@ -4,14 +4,14 @@
 
 [![License](https://img.shields.io/github/license/Saqr-Sayed/rasid)](LICENSE)
 
-**Rasid** (راصد, “the observer”) is a quiet time tracker for Linux desktops. It keeps a private record of where your day actually went — apps and open windows, media you play, files you touch, and when your machine boots, sleeps, and wakes — and turns that record into a clear timeline and overview.
+**Rasid** (راصد, “the observer”) is a quiet time tracker for Linux and Windows 10/11 desktops. It keeps a private record of where your day actually went — apps and open windows, media you play, files you touch, and when your machine boots, sleeps, and wakes — and turns that record into a clear timeline and overview.
 
 Everything stays in a single SQLite file on your computer. No account, no cloud, no telemetry.
 
 ## What it tracks
 
 - **Apps and windows** — every foreground window, with start and end times and friendly app names you can override.
-- **Media** — the actual track, film, or episode playing in MPRIS-aware players such as Spotify, VLC, and mpv.
+- **Media** — the actual track, film, or episode playing in MPRIS-aware players on Linux and SMTC-aware players on Windows, such as Spotify, VLC, and mpv.
 - **Files** — creates, deletes, and renames in Desktop, Documents, Downloads, Pictures, Videos, and Music, grouped into short summaries.
 - **Sessions** — boot, login, logout, lock, sleep, wake, and power-off events.
 
@@ -30,16 +30,16 @@ Everything stays in a single SQLite file on your computer. No account, no cloud,
 - Scheduled daily (21:00) or weekly (Friday 21:00) desktop summaries with top app and category, plus a one-click reset for snoozed limit alerts in Settings.
 - Full keyboard shortcuts: `Ctrl+1..4` switch views, `Ctrl+,` toggles Settings, `F` starts/stops Focus, and `Esc` closes Settings, with shortcut hints in Settings. The Rune UI was verified through AT-SPI with Orca on GNOME 51 (`scripts/atspi-smoke.py`).
 
-Closing the window closes only the interface; the background daemon keeps collecting activity.
+On Linux, closing the window closes only the interface; the background daemon keeps collecting activity. On Windows, closing the window hides Rasid to the tray and the in-process tracker keeps collecting activity until you choose **Quit**.
 
 ## How it fits together
 
 | Part | What it does |
 |---|---|
 | `rasid-core` | Shared tracking logic, classifiers, and the SQLite database. |
-| `rasid-daemon` | Background service on D-Bus: watches the active window, MPRIS media, files, and logind sessions. |
-| `rasid-rune` | Native [Rune](https://github.com/anomalyco/rune) desktop app. Uses the daemon over D-Bus and falls back to reading the database directly. |
-| `packaging/` | Desktop entry, icons, systemd user unit, and the GNOME Shell extension `rasid@saqr`. |
+| `rasid-daemon` | Linux-only background service on D-Bus: watches the active window, MPRIS media, files, and logind sessions. |
+| `rasid-rune` | Native [Rune](https://github.com/anomalyco/rune) desktop app. On Linux it uses the daemon over D-Bus and falls back to reading the database directly; on Windows it runs the tracker in-process with a tray icon. |
+| `packaging/` | Linux desktop entry, icons, systemd user unit, and the GNOME Shell extension `rasid@saqr`. |
 
 ## Build and install (Linux / GNOME)
 
@@ -80,16 +80,28 @@ sqlite3 ~/.local/share/rasid/activity.db \
    ORDER BY id DESC LIMIT 10;"
 ```
 
+## Build and run (Windows 10/11)
+
+You need Rust 1.99.1 (pinned in `rust-toolchain.toml`) and the MSVC C++ build tools (Visual Studio Build Tools with the Desktop development with C++ workload).
+
+```sh
+cargo run -p rasid-rune
+cargo build --release -p rasid-rune
+```
+
+The release binary is `target\release\rasid-rune.exe`. Windows has no separate daemon: the desktop app tracks the foreground window, idle time, media sessions, file changes, and session events itself, and adds a tray icon to reopen the window or quit. Enable **Launch at login** in Settings to start Rasid with Windows.
+
 ## Where your data lives
 
-- Database: `~/.local/share/rasid/activity.db`
-- Service logs: `journalctl --user -u rasid.service`
+- Database on Linux: `~/.local/share/rasid/activity.db`
+- Database on Windows: `%LOCALAPPDATA%\rasid\activity.db`
+- Service logs (Linux): `journalctl --user -u rasid.service`
 
 To back up everything, copy the database file. To start fresh, stop the service and remove it.
 
 ## Privacy
 
-Rasid makes no outbound network requests and includes no analytics SDK. The D-Bus connection and SQLite database are local to your machine.
+Rasid makes no outbound network requests and includes no analytics SDK. The D-Bus connection (on Linux) and SQLite database are local to your machine.
 
 ## Contributing
 

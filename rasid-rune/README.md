@@ -1,8 +1,11 @@
 # rasid-rune
 
-Native [Rune](https://github.com/anomalyco/rune) frontend for Rasid. It talks to the
-daemon over D-Bus (`com.saqr.rasid`) and falls back to the local SQLite
-database; aggregation and formatting helpers live in `src/logic/`.
+Native [Rune](https://github.com/anomalyco/rune) frontend for Rasid. On Linux it
+talks to the daemon over D-Bus (`com.saqr.rasid`) and falls back to the local
+SQLite database. On Windows it uses the local SQLite database directly and runs
+the tracker in-process (foreground window, idle, SMTC media, file watcher, power
+and session events) with a tray icon; aggregation and formatting helpers live in
+`src/logic/`.
 
 The "Rasid Nocturne" identity leads with a near-black plum canvas, luminous rose
 and apricot/mint/periwinkle accents, a side rail, and a radial time breakdown.
@@ -45,6 +48,13 @@ cargo test -p rasid-rune
 
 Linux runtime libraries for the window: `libxkbcommon0`, `libwayland-client0`
 (plus a Vulkan driver or the CPU fallback).
+
+On Windows 10/11, install the MSVC C++ build tools (Visual Studio Build Tools
+with the Desktop development with C++ workload), then build with
+`cargo build --release -p rasid-rune` (`target\release\rasid-rune.exe`).
+Closing the window hides Rasid in the tray while tracking continues; quit from
+the tray menu to stop it. Data lives at `%LOCALAPPDATA%\rasid\activity.db`, and
+no D-Bus or separate daemon is used.
 
 ## Headless snapshots
 
