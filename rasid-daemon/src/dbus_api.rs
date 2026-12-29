@@ -1,3 +1,4 @@
+use crate::backends::{new_active_cache, ActiveCache};
 use std::sync::{Arc, Mutex};
 use rasid_core::db::{Db, LogEntry};
 use zbus::{interface, object_server::SignalContext, ConnectionBuilder};
@@ -288,15 +289,57 @@ impl ActivityTracker {
     async fn window_changed(&self, ctxt: &zbus::object_server::SignalContext<'_>, app_name: &str, window_title: &str, since: i64) -> zbus::Result<()>;
 }
 
-pub async fn serve(db: Arc<Db>) -> zbus::Result<(zbus::Connection, ActivityTracker)> {
+/// Second D-Bus surface for the KWin script. The KWin script targets the
+/// daemon's existing `com.saqr.rasid.Daemon` bus name so it does not collide
+/// with the GNOME extension, which owns `com.saqr.rasid.WindowSource`.
+#[derive(Clone)]
+pub struct WindowSourcePush {
+    cache: ActiveCache,
+}
+
+#[interface(name = "com.saqr.rasid.WindowSource")]
+impl WindowSourcePush {
+    async fn push_active(&self, app: String, title: String) {
+        *self.cache.lock().unwrap_or_else(|e| e.into_inner()) = (app, title);
+    }
+}
+
+pub async fn serve(db: Arc<Db>) -> zbus::Result<(zbus::Connection, ActivityTracker, ActiveCache)> {
     let tracker = ActivityTracker::new(db);
     let emitter = tracker.clone();
+    let cache = new_active_cache();
+    let push = WindowSourcePush { cache: cache.clone() };
     let conn = ConnectionBuilder::session()?
         .name("com.saqr.rasid.Daemon")?
         .name("com.saqr.rasid")?
         .serve_at("/com/saqr/rasid", tracker)?
+        .serve_at("/com/saqr/rasid/WindowSource", push)?
         .build()
         .await?;
     emitter.set_connection(conn.clone());
-    Ok((conn, emitter))
+    Ok((conn, emitter, cache))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backends::new_active_cache;
+
+    #[test]
+    fn push_active_updates_cache() {
+        let cache = new_active_cache();
+        let push = WindowSourcePush { cache: cache.clone() };
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(push.push_active(
+                "org.kde.dolphin".to_string(),
+                "Home".to_string(),
+            ));
+        assert_eq!(
+            *cache.lock().unwrap(),
+            ("org.kde.dolphin".to_string(), "Home".to_string())
+        );
+    }
 }

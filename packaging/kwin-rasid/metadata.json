@@ -1,0 +1,13 @@
+{
+    "KPlugin": {
+        "Authors": [{ "Name": "Rasid" }],
+        "Description": "Pushes active-window changes to the Rasid activity tracker over D-Bus.",
+        "EnabledByDefault": true,
+        "Id": "kwin-rasid",
+        "License": "MIT",
+        "Name": "kwin-rasid",
+        "Version": "1.0"
+    },
+    "X-Plasma-API": "javascript",
+    "X-Plasma-MainScript": "code/main.js"
+}

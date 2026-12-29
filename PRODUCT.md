@@ -6,7 +6,7 @@ product
 
 ## Users
 
-Arabic-first personal screen-time tool. The user tracks how they spend time on their Linux desktop (apps, sites, categories), sets daily limits, and gets warned when a limit is exceeded. Used daily, in short glances, in a resizable window (min 980x680, default 1400x900). Closing the window leaves `rasid-daemon` tracking in the background. RTL primary, with English support.
+Arabic-first personal screen-time tool for Linux, Windows 10/11, and macOS 13+ desktops. The user tracks how they spend time on their desktop (apps, sites, categories), sets daily limits, and gets warned when a limit is exceeded. Used daily, in short glances, in a resizable window (min 980x680, default 1400x900). Closing the window hides Rasid to the tray while tracking continues (the Linux daemon keeps running even after the UI quits). RTL primary, with English support.
 
 ## Product Purpose
 

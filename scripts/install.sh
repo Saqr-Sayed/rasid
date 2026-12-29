@@ -8,6 +8,7 @@ SYSTEMD_DIR="${HOME}/.config/systemd/user"
 APPS_DIR="${HOME}/.local/share/applications"
 ICONS_DIR="${HOME}/.local/share/icons/hicolor"
 EXT_DIR="${HOME}/.local/share/gnome-shell/extensions"
+KWIN_DIR="${HOME}/.local/share/kwin/scripts/kwin-rasid"
 
 cd "$ROOT"
 cargo build --release -p rasid-rune -p rasid-daemon
@@ -21,10 +22,38 @@ cp -r packaging/icons/hicolor/* "$ICONS_DIR/"
 rm -rf "$EXT_DIR/rasid@saqr"
 cp -r packaging/rasid@saqr "$EXT_DIR/"
 
-systemctl --user daemon-reload
-systemctl --user enable --now rasid.service
+# KDE/Plasma: install and enable the KWin script. Only on KDE sessions: the
+# daemon treats the script directory's presence as a KDE hint.
+DE_HINT="$(printf '%s %s' "${XDG_CURRENT_DESKTOP:-}" "${DESKTOP_SESSION:-}" | tr '[:upper:]' '[:lower:]')"
+if [[ "$DE_HINT" == *kde* || "$DE_HINT" == *plasma* ]]; then
+    mkdir -p "$(dirname "$KWIN_DIR")"
+    rm -rf "$KWIN_DIR"
+    cp -r packaging/kwin-rasid "$KWIN_DIR"
+    if command -v kwriteconfig6 >/dev/null 2>&1; then
+        kwriteconfig6 --file kwinrc --group Plugins --key kwin-rasidEnabled true || true
+    elif command -v kwriteconfig5 >/dev/null 2>&1; then
+        kwriteconfig5 --file kwinrc --group Plugins --key kwin-rasidEnabled true || true
+    fi
+    if command -v qdbus6 >/dev/null 2>&1; then
+        qdbus6 org.kde.KWin /KWin reconfigure >/dev/null 2>&1 || true
+    elif command -v qdbus >/dev/null 2>&1; then
+        qdbus org.kde.KWin /KWin reconfigure >/dev/null 2>&1 || true
+    fi
+fi
+
+# Autostart via XDG .desktop entry; works on every Linux desktop.
+"$BIN_DIR/rasid-daemon" --install
+
+# Keep the legacy systemd unit as a fallback only. Disable it so a login does
+# not start a second daemon alongside the autostart entry.
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl --user daemon-reload || true
+    systemctl --user disable --now rasid.service >/dev/null 2>&1 || true
+fi
+
 if command -v gnome-extensions >/dev/null 2>&1; then
     gnome-extensions enable rasid@saqr || true
 fi
 
+nohup "$BIN_DIR/rasid-daemon" >/dev/null 2>&1 &
 echo "Rasid installed. Launch it from the app grid or run: rasid-rune"

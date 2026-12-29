@@ -7,16 +7,21 @@ fn service_path() -> PathBuf {
 
 fn service_content() -> String {
     format!(
-        "[Unit]\nDescription=Rasid Activity Tracker\n\
-         After=graphical-session.target\nBindsTo=graphical-session.target\n\n\
+        "[Unit]\nDescription=Rasid Activity Tracker\nAfter=default.target\n\n\
          [Service]\nType=dbus\nBusName=com.saqr.rasid\n\
          ExecStart={}/rasid-daemon\nRestart=on-failure\nRestartSec=2\n\n\
-         [Install]\nWantedBy=graphical-session.target",
+         [Install]\nWantedBy=default.target",
         std::env::current_exe().unwrap_or_default().parent().unwrap_or(&PathBuf::from(".")).display()
     )
 }
 
 pub fn install() {
+    // The XDG autostart entry is the primary login trigger; only install the
+    // systemd unit as a fallback when no autostart entry exists, so a login
+    // never starts the daemon twice.
+    if crate::autostart::autostart_enabled() {
+        return;
+    }
     let path = service_path();
     std::fs::create_dir_all(path.parent().unwrap()).ok();
     if !path.exists() {
@@ -36,5 +41,19 @@ pub fn install() {
             .args(["--user", "enable", "rasid.service"])
             .output()
             .ok();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn service_unit_targets_default_target() {
+        let content = service_content();
+        assert!(content.contains("After=default.target"));
+        assert!(content.contains("WantedBy=default.target"));
+        assert!(!content.contains("graphical-session"));
+        assert!(!content.contains("BindsTo"));
     }
 }

@@ -30,47 +30,57 @@
 - ملخصات سطح مكتب مجدولة يومياً (21:00) أو أسبوعياً (الجمعة 21:00) بأكثر تطبيق وفئة، مع زر لإعادة ضبط تأجيل تنبيهات الحدود من الإعدادات.
 - اختصارات لوحة مفاتيح كاملة: `Ctrl+1..4` للتنقل بين الصفحات، و`Ctrl+,` للإعدادات، و`F` لبدء/إيقاف التركيز، و`Esc` لإغلاق الإعدادات، مع تلميحات الاختصارات في الإعدادات. تم التحقق من واجهة Rune عبر AT-SPI مع Orca على GNOME 51 عبر `scripts/atspi-smoke.py`.
 
-على Linux، إغلاق النافذة يغلق الواجهة فقط؛ تبقى خدمة الخلفية تجمع النشاط. على Windows وmacOS، إغلاق النافذة يخفي راصد في صينية النظام/شريط القوائم ويستمر المتتبّع داخل التطبيق في جمع النشاط حتى تختار **إغلاق راصد**.
+إغلاق النافذة يخفي راصد في صينية النظام/شريط القوائم على جميع المنصات. على Linux تستمر خدمة الخلفية في جمع النشاط حتى بعد إغلاق راصد؛ وعلى Windows وmacOS يستمر المتتبّع داخل التطبيق في جمع النشاط حتى تختار **إغلاق راصد**.
 
 ## كيف يعمل المشروع؟
 
 | الجزء | وظيفته |
 |---|---|
 | `rasid-core` | منطق التتبّع المشترك والتصنيف وقاعدة بيانات SQLite. |
-| `rasid-daemon` | خدمة خلفية على D-Bus لنظام Linux فقط: تراقب النافذة النشطة ووسائط MPRIS والملفات وجلسات logind. |
-| `rasid-rune` | تطبيق سطح المكتب الأصلي المبني بـ [Rune](https://github.com/anomalyco/rune). على Linux يتصل بالخدمة عبر D-Bus ويعود إلى القراءة المباشرة من قاعدة البيانات عند غيابها؛ وعلى Windows وmacOS يستخدم قاعدة البيانات المحلية ويشغّل المتتبّع داخل التطبيق مع أيقونة في صينية النظام/شريط القوائم. |
-| `packaging/` | ملف سطح المكتب والأيقونات ووحدة systemd وإضافة GNOME Shell باسم `rasid@saqr` لنظام Linux. |
+| `rasid-daemon` | خدمة خلفية على D-Bus لنظام Linux: تراقب النافذة النشطة عبر أفضل واجهة خلفية متاحة لبيئة سطح المكتب، ووسائط MPRIS والملفات وجلسات logind. |
+| `rasid-rune` | تطبيق سطح المكتب الأصلي المبني بـ [Rune](https://github.com/anomalyco/rune). على Linux يتصل بالخدمة عبر D-Bus ويعود إلى القراءة المباشرة من قاعدة البيانات عند غيابها؛ وعلى Windows وmacOS يستخدم قاعدة البيانات المحلية ويشغّل المتتبّع داخل التطبيق. وعلى المنصات الثلاث توجد أيقونة في صينية النظام/شريط القوائم. |
+| `packaging/` | ملف سطح المكتب والأيقونات ووحدة systemd وإضافة GNOME Shell باسم `rasid@saqr` وسكربت KDE KWin باسم `kwin-rasid` لنظام Linux. |
 
-## البناء والتثبيت (Linux / GNOME)
+## البناء والتثبيت (Linux — أي بيئة سطح مكتب)
 
-تحتاج إلى Rust 1.99.1 (المثبّت في `rust-toolchain.toml`)، والحزمتين `libxkbcommon0` و`libwayland-client0`، ومشغّل Vulkan أو مسار المعالج الاحتياطي في Rune.
+تحتاج إلى Rust 1.99.1 (المثبّت في `rust-toolchain.toml`)، والحزمتين `libxkbcommon0` و`libwayland-client0`، ومشغّل Vulkan أو مسار المعالج الاحتياطي في Rune. لا تحتاج إلى مكتبة صينية إضافية: تستخدم الصينية StatusNotifierItem عبر D-Bus.
 
 ```sh
 ./scripts/install.sh
 ```
 
-يبني السكربت الملفين التنفيذيين للإصدار ويثبّتهما مع ملفات سطح المكتب في `~/.local`، ثم يفعّل `rasid.service` وإضافة GNOME Shell. لتحديث نسخة git قائمة نفّذ `./scripts/update.sh` (يسحب التغييرات ويعيد التثبيت ويشغّل الخدمة). ويمكنك البناء والتثبيت يدوياً أيضاً:
+يبني السكربت الملفين التنفيذيين للإصدار ويثبّتهما مع ملفات سطح المكتب في `~/.local`، ويكتب ملف التشغيل التلقائي وفق XDG (`~/.config/autostart/rasid.desktop`)، ويشغّل الخدمة للجلسة الحالية. كما يثبّت ملفات إضافة GNOME (ويفعّلها عند توفر `gnome-extensions`)، وعلى جلسات KDE/Plasma يثبّت سكربت `kwin-rasid` ويفعّله. لتحديث نسخة git قائمة نفّذ `./scripts/update.sh` (يسحب التغييرات ويعيد التثبيت ويعيد تشغيل الخدمة).
+
+ويمكنك البناء والتثبيت يدوياً أيضاً:
 
 ```sh
 cargo build --release -p rasid-rune -p rasid-daemon
-mkdir -p ~/.local/bin ~/.config/systemd/user ~/.local/share/applications \
-  ~/.local/share/icons/hicolor ~/.local/share/gnome-shell/extensions
+mkdir -p ~/.local/bin ~/.local/share/applications ~/.local/share/icons/hicolor
 cp target/release/rasid-rune target/release/rasid-daemon ~/.local/bin/
-cp packaging/rasid.service ~/.config/systemd/user/
 cp packaging/com.saqr.rasid.desktop ~/.local/share/applications/
 cp -r packaging/icons/hicolor/* ~/.local/share/icons/hicolor/
-cp -r packaging/rasid@saqr ~/.local/share/gnome-shell/extensions/
-systemctl --user daemon-reload
-systemctl --user enable --now rasid.service
-gnome-extensions enable rasid@saqr
+~/.local/bin/rasid-daemon --install
 ```
 
-إذا لم تلتقط GNOME الإضافة فوراً، فاخرج من الجلسة ثم ادخل مرة أخرى. بعد ذلك شغّل **راصد** من قائمة التطبيقات أو نفّذ `rasid-rune`.
+يجرّب تتبّع النوافذ الواجهات الخلفية بالترتيب ويستخدم أول واجهة تعمل في جلستك:
+
+| سطح المكتب | الواجهة الخلفية |
+|---|---|
+| GNOME | إضافة GNOME Shell باسم `rasid@saqr` |
+| KDE Plasma (Wayland وX11) | سكربت KWin باسم `kwin-rasid` |
+| Hyprland | مقبس Hyprland (مع `hyprctl` كبديل) |
+| Sway | `$SWAYSOCK` عبر i3-ipc |
+| XFCE وCinnamon وMATE وPlasma/X11 | خاصية X11 ‏`_NET_ACTIVE_WINDOW` |
+| COSMIC | يعود إلى X11 عند توفر XWayland، وإلا يبقى في وضع الخمول |
+
+ثبّت إضافة GNOME يدوياً عبر `cp -r packaging/rasid@saqr ~/.local/share/gnome-shell/extensions/ && gnome-extensions enable rasid@saqr` (واخرج من الجلسة ثم ادخل إن لم تُحمَّل الإضافة فوراً). على KDE انسخ `packaging/kwin-rasid` إلى `~/.local/share/kwin/scripts/kwin-rasid` وفعّل `kwin-rasid` من إعدادات النظام ← إدارة النوافذ ← سكربتات KWin. شغّل **راصد** من قائمة التطبيقات أو نفّذ `rasid-rune`.
+
+تستخدم أيقونة الصينية StatusNotifierItem عبر D-Bus وتعمل على KDE وXFCE وCinnamon وMATE والأشرطة التي تدعم StatusNotifier مثل Waybar؛ أما GNOME فيحتاج إلى إضافة AppIndicator/KStatusNotifierItem لإظهارها. إغلاق النافذة يخفي راصد في الصينية؛ وإن لم تتوفر صينية فإن تشغيل `rasid-rune` مرة أخرى يعيد النافذة الحالية. استخدم **التشغيل عند تسجيل الدخول** من الإعدادات (أو `rasid-daemon --install` / `--uninstall`) لتبديل ملف التشغيل التلقائي وفق XDG. ووحدة `packaging/rasid.service` لنظام systemd بديل للأنظمة التي لا تدعم التشغيل التلقائي وفق XDG (`After=default.target` و`WantedBy=default.target`)؛ لا تفعّل الوحدة وملف التشغيل التلقائي معاً.
 
 للتأكد من أن الخدمة تعمل:
 
 ```sh
-systemctl --user status rasid.service
+pgrep -a rasid-daemon
 sqlite3 ~/.local/share/rasid/activity.db \
   "SELECT detail, datetime(start_time, 'unixepoch')
    FROM activity_logs WHERE event_type = 'system'
@@ -107,7 +117,7 @@ rune bundle -p rasid-rune --bin rasid-rune --name راصد --id com.saqr.rasid \
 - قاعدة البيانات على Linux: `~/.local/share/rasid/activity.db`
 - قاعدة البيانات على Windows: `%LOCALAPPDATA%\rasid\activity.db`
 - قاعدة البيانات على macOS: `~/Library/Application Support/rasid/activity.db`
-- سجلات الخدمة (Linux): `journalctl --user -u rasid.service`
+- سجلات الخدمة (Linux): سجلات جلسة الخدمة المشغّلة تلقائياً، أو `journalctl --user -u rasid.service` عند استخدام وحدة systemd
 
 للنسخ الاحتياطي انسخ ملف قاعدة البيانات، وللبدء من جديد أوقف الخدمة واحذف الملف.
 

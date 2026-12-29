@@ -25,15 +25,16 @@ Every release is tagged `v1`, `v2`, … and should ship:
 | Asset | Source |
 |-------|--------|
 | `rasid-<tag>-linux-x86_64` | `target/release/rasid-rune` (renamed) |
-| `rasid-<tag>-linux-x86_64-daemon.tar.gz` | `tar czf … -C target/release rasid-daemon -C packaging rasid.service` |
+| `rasid-<tag>-linux-x86_64-daemon.tar.gz` | `tar czf … -C target/release rasid-daemon -C packaging rasid.service kwin-rasid` |
 | `rasid-<tag>-linux-x86_64-gnome-extension.zip` | zip of `packaging/rasid@saqr` |
 | `rasid-<tag>-linux-x86_64-icons.tar.gz` | `tar czf … -C packaging icons com.saqr.rasid.desktop` |
 
 ### Install (user-level, no root)
 
-The supported path is `./scripts/install.sh`; for an existing checkout,
-`./scripts/update.sh` pulls, reinstalls, and restarts `rasid.service`. Manual
-steps remain:
+The supported path is `./scripts/install.sh` (all Linux desktops; it also
+installs KDE's KWin script on KDE/Plasma sessions and the GNOME extension files);
+for an existing checkout, `./scripts/update.sh` pulls, reinstalls, and restarts
+the daemon. Manual steps remain:
 
 1. Copy binaries:
    ```sh
@@ -46,17 +47,26 @@ steps remain:
    cp -r packaging/icons/hicolor/* ~/.local/share/icons/hicolor/
    ```
    The entry runs `rasid-rune` from `PATH` and uses the `com.saqr.rasid` icon.
-3. Tracker service (systemd user unit, start the daemon at login):
+3. Autostart via XDG entry (primary, all desktops):
    ```sh
-   cp packaging/rasid.service ~/.config/systemd/user/
-   systemctl --user daemon-reload && systemctl --user enable --now rasid.service
+   ~/.local/bin/rasid-daemon --install
    ```
-   The service runs `%h/.local/bin/rasid-daemon` on the bus name
-   `com.saqr.rasid` (the frontend probes both `com.saqr.rasid.Daemon` and
-   `com.saqr.rasid`).
-4. GNOME Shell extension `rasid@saqr` must be installed for window tracking:
-   `~/.local/share/gnome-shell/extensions/rasid@saqr/` (enable via
-   `gnome-extensions enable rasid@saqr`).
+   This writes `~/.config/autostart/rasid.desktop` with the absolute daemon
+   path; `--uninstall` removes it. The systemd user unit in
+   `packaging/rasid.service` (`After=default.target`, `WantedBy=default.target`)
+   is an optional fallback for systems without XDG autostart; do not enable
+   both. The daemon serves `com.saqr.rasid.Daemon` and `com.saqr.rasid` (the
+   frontend probes both) and receives KDE active-window pushes on
+   `com.saqr.rasid.Daemon` at `/com/saqr/rasid/WindowSource`.
+4. Window tracking backend by desktop:
+   - GNOME: install `~/.local/share/gnome-shell/extensions/rasid@saqr/` from
+     `packaging/rasid@saqr` and run `gnome-extensions enable rasid@saqr`.
+   - KDE Plasma: install `packaging/kwin-rasid` to
+     `~/.local/share/kwin/scripts/kwin-rasid` and enable `kwin-rasid` in KWin
+     Scripts (the install script enables it with `kwriteconfig6`).
+   - Hyprland and Sway use their native sockets; XFCE, Cinnamon, MATE, and
+     Plasma/X11 use X11 `_NET_ACTIVE_WINDOW`; COSMIC falls back to X11 when
+     XWayland is available, otherwise idle.
 
 Data: `~/.local/share/rasid/activity.db`.
 

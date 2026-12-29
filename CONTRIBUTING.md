@@ -8,9 +8,9 @@ directly.
 ## Project layout
 
 - `rasid-core/` — shared tracking logic + SQLite database
-- `rasid-daemon/` — Linux D-Bus service (GNOME)
-- `rasid-rune/` — native Rune desktop frontend (Rasid Nocturne identity)
-- `packaging/` — desktop entry, icons, systemd unit and GNOME extension
+- `rasid-daemon/` — Linux D-Bus service with GNOME, KDE, Hyprland, Sway, X11, and idle backends
+- `rasid-rune/` — native Rune desktop frontend (Rasid Nocturne identity; Windows/macOS in-process tracker, Linux daemon client)
+- `packaging/` — desktop entry, icons, systemd unit, GNOME extension, and KDE KWin script
 
 ## Setup
 
@@ -29,7 +29,7 @@ cargo clippy --workspace --all-targets
 cargo test --workspace --no-fail-fast
 ```
 
-GitHub Actions runs the same clippy and test suite on Linux (see
+GitHub Actions runs the same clippy and test suite on Linux, Windows, and macOS (see
 `.github/workflows/ci.yml`).
 
 ### Accessibility smoke check

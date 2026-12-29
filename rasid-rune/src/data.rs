@@ -367,7 +367,18 @@ impl Command {
             Command::Unarchive(kind, target) => client.unarchive_target(&kind, &target).await,
             Command::RenameSeries(old, new) => client.rename_series(&old, &new).await,
             Command::SetLoginItem(enabled) => {
-                let _ = rune::set_login_item(enabled);
+                #[cfg(target_os = "linux")]
+                {
+                    // The daemon owns the XDG autostart entry (Exec=rasid-daemon).
+                    let flag = if enabled { "--install" } else { "--uninstall" };
+                    let _ = std::process::Command::new(linux_daemon_binary())
+                        .arg(flag)
+                        .status();
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    let _ = rune::set_login_item(enabled);
+                }
             }
             Command::SetFocusUntil(until) => {
                 client.set_setting("focus_until", &until.max(0).to_string()).await;
@@ -397,6 +408,24 @@ pub fn local_db_path() -> PathBuf {
         .unwrap_or_default()
         .join("rasid")
         .join("activity.db")
+}
+
+#[cfg(target_os = "linux")]
+fn linux_autostart_path() -> PathBuf {
+    dirs::home_dir()
+        .unwrap_or_default()
+        .join(".config/autostart/rasid.desktop")
+}
+
+#[cfg(target_os = "linux")]
+fn linux_daemon_binary() -> PathBuf {
+    if let Ok(current) = std::env::current_exe() {
+        let sibling = current.with_file_name("rasid-daemon");
+        if sibling.exists() {
+            return sibling;
+        }
+    }
+    PathBuf::from("rasid-daemon")
 }
 
 /// Read saved `lang`/`theme` straight from SQLite for the first frame, so the UI
@@ -1092,12 +1121,20 @@ pub fn spawn_worker(handle: AppHandle<State>, initial_spec: QuerySpec) -> Unboun
                     }
                     first = false;
                     if login_dirty {
-                        let status = rune::login_item_status();
-                        login_enabled = status.is_enabled();
-                        login_supported = crate::logic::platform::login_item_supported(
-                            status,
-                            cfg!(target_os = "macos"),
-                        );
+                        #[cfg(target_os = "linux")]
+                        {
+                            login_enabled = linux_autostart_path().exists();
+                            login_supported = true;
+                        }
+                        #[cfg(not(target_os = "linux"))]
+                        {
+                            let status = rune::login_item_status();
+                            login_enabled = status.is_enabled();
+                            login_supported = crate::logic::platform::login_item_supported(
+                                status,
+                                cfg!(target_os = "macos"),
+                            );
+                        }
                         login_dirty = false;
                     }
                     if let Some(current) = &spec {

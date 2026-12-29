@@ -12,7 +12,7 @@ use rasid_core::summary::{check_summary, resolved_lang};
 use rasid_core::tracker::{run_tracker_loop, MediaMeta, MediaMime, SysEvents, WindowSource};
 use rasid_core::unix_now;
 use rasid_core::watcher::spawn_file_watcher;
-use rune::{AppHandle, PowerEvent, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec, Tx};
+use rune::{PowerEvent, Tx};
 use rune_notify::Notification;
 use rune_objc::app_kit::{NSRunningApplication, NSWorkspace};
 use rune_objc::cf::NSString;
@@ -21,7 +21,7 @@ use rune_objc::{msg_send, AnyObject, Retained};
 
 use crate::logic::mac_media::parse_now_playing;
 use crate::logic::power::{PowerInput, PowerState};
-use crate::{State, APP_ID};
+use crate::State;
 
 static DB: OnceLock<Arc<Db>> = OnceLock::new();
 static SYS: OnceLock<Arc<SysEvents>> = OnceLock::new();
@@ -226,43 +226,4 @@ pub fn on_quit(_: &mut State, _: &mut Tx) {
     let db = DB.get().cloned().unwrap_or_else(|| Arc::new(Db::new()));
     db.close_dangling(now);
     db.insert_system_event(kind, "", now, Some(now));
-}
-
-pub fn spawn_tray(handle: AppHandle<State>) -> Option<Tray> {
-    let setting = crate::data::saved_preferences(&crate::data::local_db_path())
-        .0
-        .unwrap_or_default();
-    let lang = crate::i18n::resolve_lang(&setting);
-    let icon = match TrayIcon::from_png_resized(include_bytes!("../assets/icon.png"), 32) {
-        Ok(icon) => icon,
-        Err(err) => {
-            eprintln!("rasid-mac: tray icon failed: {err}");
-            return None;
-        }
-    };
-    let spec = TraySpec::new(APP_ID, "راصد", icon)
-        .tooltip("راصد")
-        .menu(vec![
-            TrayItem::action("open", crate::i18n::t(lang, "tray.open")),
-            TrayItem::Separator,
-            TrayItem::action("quit", crate::i18n::t(lang, "tray.quit")),
-        ]);
-    match Tray::new(spec, move |event| match event {
-        TrayEvent::Activate { token } => match token {
-            Some(token) => handle.activate(token),
-            None => handle.open(),
-        },
-        TrayEvent::Menu(id) => match id.as_str() {
-            "open" => handle.open(),
-            "quit" => handle.quit(),
-            _ => {}
-        },
-        _ => {}
-    }) {
-        Ok(tray) => Some(tray),
-        Err(err) => {
-            eprintln!("rasid-mac: tray failed: {err}");
-            None
-        }
-    }
 }

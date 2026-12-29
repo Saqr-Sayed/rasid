@@ -1,0 +1,81 @@
+use std::path::{Path, PathBuf};
+
+pub fn autostart_path() -> PathBuf {
+    dirs::home_dir()
+        .unwrap_or_default()
+        .join(".config/autostart/rasid.desktop")
+}
+
+pub fn desktop_content(exe: &str) -> String {
+    format!(
+        "[Desktop Entry]\nType=Application\nName=Rasid\nExec={exe}\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n"
+    )
+}
+
+fn current_exe() -> String {
+    std::env::current_exe()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+pub fn install_to(path: &Path, exe: &str) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, desktop_content(exe))
+}
+
+pub fn uninstall_at(path: &Path) -> std::io::Result<()> {
+    if path.exists() {
+        std::fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
+pub fn install_autostart() -> std::io::Result<()> {
+    install_to(&autostart_path(), &current_exe())
+}
+
+pub fn uninstall_autostart() -> std::io::Result<()> {
+    uninstall_at(&autostart_path())
+}
+
+#[allow(dead_code)]
+pub fn autostart_enabled() -> bool {
+    autostart_path().exists()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp_file(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "rasid-autostart-test-{}-{name}",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn desktop_content_matches_spec_fields() {
+        let out = desktop_content("/home/u/.local/bin/rasid-daemon");
+        assert_eq!(
+            out,
+            "[Desktop Entry]\nType=Application\nName=Rasid\nExec=/home/u/.local/bin/rasid-daemon\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n"
+        );
+        assert!(!out.contains("OnlyShowIn"));
+    }
+
+    #[test]
+    fn install_uninstall_roundtrip() {
+        let dir = tmp_file("home");
+        let file = dir.join(".config/autostart/rasid.desktop");
+        install_to(&file, "/opt/rasid/rasid-daemon").unwrap();
+        let body = std::fs::read_to_string(&file).unwrap();
+        assert!(body.contains("Exec=/opt/rasid/rasid-daemon"));
+        assert!(uninstall_at(&file).is_ok());
+        assert!(!file.exists());
+        assert!(uninstall_at(&file).is_ok()); // idempotent: missing file is not an error
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}

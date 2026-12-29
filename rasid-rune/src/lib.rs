@@ -6,6 +6,7 @@ pub mod dbus_client;
 pub mod i18n;
 pub mod logic;
 pub mod theme;
+mod tray;
 mod ui;
 #[cfg(target_os = "windows")]
 mod win_platform;
@@ -843,6 +844,8 @@ pub fn app() -> App<State> {
         ..AppSpec::new("راصد", (1400.0, 900.0), State::default, ui::view)
     };
     let app = App::new(spec).strict_keys(true);
+    #[cfg(target_os = "linux")]
+    let app = app.keep_running().single_instance_dbus(false);
     #[cfg(target_os = "windows")]
     let app = app
         .keep_running()
@@ -870,7 +873,6 @@ pub fn app() -> App<State> {
 }
 
 pub fn run_app() {
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
     if !rune::single_instance(APP_ID) {
         return;
     }
@@ -883,10 +885,7 @@ pub fn run_app() {
     mac_platform::start();
     let app = app();
     let handle = app.handle();
-    #[cfg(target_os = "windows")]
-    let _tray = win_platform::spawn_tray(handle.clone());
-    #[cfg(target_os = "macos")]
-    let _tray = mac_platform::spawn_tray(handle.clone());
+    let _tray = tray::spawn_tray(handle.clone());
     rune_notify::on_click(move |click: rune_notify::Click| {
         if let Some(token) = click.activation_token() {
             handle.activate(token.to_string());

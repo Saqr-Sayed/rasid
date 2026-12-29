@@ -30,50 +30,57 @@ Everything stays in a single SQLite file on your computer. No account, no cloud,
 - Scheduled daily (21:00) or weekly (Friday 21:00) desktop summaries with top app and category, plus a one-click reset for snoozed limit alerts in Settings.
 - Full keyboard shortcuts: `Ctrl+1..4` switch views, `Ctrl+,` toggles Settings, `F` starts/stops Focus, and `Esc` closes Settings, with shortcut hints in Settings. The Rune UI was verified through AT-SPI with Orca on GNOME 51 (`scripts/atspi-smoke.py`).
 
-On Linux, closing the window closes only the interface; the background daemon keeps collecting activity. On Windows and macOS, closing the window hides Rasid to the tray/menu bar and the in-process tracker keeps collecting activity until you choose **Quit**.
+Closing the window hides Rasid to the tray/menu bar on all platforms. On Linux, the background daemon keeps collecting activity even after you quit; on Windows and macOS, the in-process tracker keeps collecting until you choose **Quit**.
 
 ## How it fits together
 
 | Part | What it does |
 |---|---|
 | `rasid-core` | Shared tracking logic, classifiers, and the SQLite database. |
-| `rasid-daemon` | Linux-only background service on D-Bus: watches the active window, MPRIS media, files, and logind sessions. |
-| `rasid-rune` | Native [Rune](https://github.com/anomalyco/rune) desktop app. On Linux it uses the daemon over D-Bus and falls back to reading the database directly; on Windows and macOS it uses the local database and runs the tracker in-process with a tray/menu-bar icon. |
-| `packaging/` | Linux desktop entry, icons, systemd user unit, and the GNOME Shell extension `rasid@saqr`. |
+| `rasid-daemon` | Linux background service on D-Bus: watches the active window through the best available desktop backend, MPRIS media, files, and logind sessions. |
+| `rasid-rune` | Native [Rune](https://github.com/anomalyco/rune) desktop app. On Linux it uses the daemon over D-Bus and falls back to reading the database directly; on Windows and macOS it uses the local database and runs the tracker in-process. All three platforms have a tray/menu-bar icon. |
+| `packaging/` | Linux desktop entry, icons, systemd user unit, GNOME Shell extension `rasid@saqr`, and KDE KWin script `kwin-rasid`. |
 
-## Build and install (Linux / GNOME)
+## Build and install (Linux — any desktop environment)
 
-You need Rust 1.99.1 (pinned in `rust-toolchain.toml`), `libxkbcommon0`, `libwayland-client0`, and a Vulkan driver or Rune's CPU fallback.
+You need Rust 1.99.1 (pinned in `rust-toolchain.toml`), `libxkbcommon0`, `libwayland-client0`, and a Vulkan driver or Rune's CPU fallback. No extra tray library is needed: the tray uses StatusNotifierItem over D-Bus.
 
 ```sh
 ./scripts/install.sh
 ```
 
-The script builds the release binaries, installs them and the desktop assets into
-`~/.local`, then enables `rasid.service` and the GNOME Shell extension. To update
-an existing git checkout, run `./scripts/update.sh` (pulls, reinstalls and restarts
-the daemon). You can also build and install manually:
+The script builds the release binaries, installs them and the desktop assets into `~/.local`, writes the XDG autostart entry (`~/.config/autostart/rasid.desktop`), and starts the daemon for the current session. It installs the GNOME extension files (and enables the extension when `gnome-extensions` is available) and, on KDE/Plasma sessions, installs and enables the `kwin-rasid` KWin script. To update an existing git checkout, run `./scripts/update.sh` (pulls, reinstalls, and restarts the daemon).
+
+You can also build and install manually:
 
 ```sh
 cargo build --release -p rasid-rune -p rasid-daemon
-mkdir -p ~/.local/bin ~/.config/systemd/user ~/.local/share/applications \
-  ~/.local/share/icons/hicolor ~/.local/share/gnome-shell/extensions
+mkdir -p ~/.local/bin ~/.local/share/applications ~/.local/share/icons/hicolor
 cp target/release/rasid-rune target/release/rasid-daemon ~/.local/bin/
-cp packaging/rasid.service ~/.config/systemd/user/
 cp packaging/com.saqr.rasid.desktop ~/.local/share/applications/
 cp -r packaging/icons/hicolor/* ~/.local/share/icons/hicolor/
-cp -r packaging/rasid@saqr ~/.local/share/gnome-shell/extensions/
-systemctl --user daemon-reload
-systemctl --user enable --now rasid.service
-gnome-extensions enable rasid@saqr
+~/.local/bin/rasid-daemon --install
 ```
 
-Log out and back in once if GNOME does not pick up the new extension immediately. After that, launch **راصد** from your app grid, or run `rasid-rune`.
+Window tracking probes the backends and uses the first working one for your session:
 
-Check that the service is running:
+| Desktop | Backend |
+|---|---|
+| GNOME | GNOME Shell extension `rasid@saqr` |
+| KDE Plasma (Wayland and X11) | KWin script `kwin-rasid` |
+| Hyprland | Hyprland socket (`hyprctl` fallback) |
+| Sway | `$SWAYSOCK` i3-ipc |
+| XFCE, Cinnamon, MATE, Plasma/X11 | X11 `_NET_ACTIVE_WINDOW` |
+| COSMIC | Falls back to X11 when XWayland is available, otherwise idle |
+
+Install the GNOME extension manually with `cp -r packaging/rasid@saqr ~/.local/share/gnome-shell/extensions/ && gnome-extensions enable rasid@saqr` (log out and back in if GNOME does not load it immediately). On KDE, copy `packaging/kwin-rasid` to `~/.local/share/kwin/scripts/kwin-rasid` and enable `kwin-rasid` in System Settings → Window Management → KWin Scripts. Launch **راصد** from your app grid, or run `rasid-rune`.
+
+The tray icon uses StatusNotifierItem over D-Bus and works on KDE, XFCE, Cinnamon, MATE, and StatusNotifier-aware bars such as Waybar; GNOME needs an AppIndicator/KStatusNotifierItem extension to show it. Closing the window hides Rasid to the tray; if no tray host is available, launching `rasid-rune` again brings the existing window back. Use **Launch at login** in Settings (or `rasid-daemon --install` / `--uninstall`) to toggle the XDG autostart entry. The `packaging/rasid.service` systemd user unit is a fallback for systems without XDG autostart (`After=default.target`, `WantedBy=default.target`); do not enable both it and the autostart entry at once.
+
+Check that the daemon is running:
 
 ```sh
-systemctl --user status rasid.service
+pgrep -a rasid-daemon
 sqlite3 ~/.local/share/rasid/activity.db \
   "SELECT detail, datetime(start_time, 'unixepoch')
    FROM activity_logs WHERE event_type = 'system'
@@ -110,7 +117,7 @@ macOS has no separate daemon: the desktop app tracks the foreground window (wind
 - Database on Linux: `~/.local/share/rasid/activity.db`
 - Database on Windows: `%LOCALAPPDATA%\rasid\activity.db`
 - Database on macOS: `~/Library/Application Support/rasid/activity.db`
-- Service logs (Linux): `journalctl --user -u rasid.service`
+- Service logs (Linux): session logs for the autostart daemon, or `journalctl --user -u rasid.service` when using the systemd unit
 
 To back up everything, copy the database file. To start fresh, stop the service and remove it.
 
