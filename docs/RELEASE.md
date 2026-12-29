@@ -36,7 +36,7 @@ autostart on first launch.
 
 The `Release` workflow (`.github/workflows/release.yml`) builds and publishes
 release assets on GitHub-hosted runners: Linux (`ubuntu-latest`), Windows
-(`windows-latest`), and macOS (`macos-latest`). It uploads the unified Linux
+(`windows-latest`), and macOS (`macos-15-intel`, x86_64). It uploads the unified Linux
 archive listed in the table above, `rasid-<tag>-windows-x86_64.exe`, and an
 unsigned `rasid-<tag>-macos-<arch>.zip` app bundle. The GNOME extension and KDE
 KWin script are embedded in `rasid-rune`, so no separate extension archive is
