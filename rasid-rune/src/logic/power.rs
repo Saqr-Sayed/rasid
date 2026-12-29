@@ -2,6 +2,7 @@
 pub struct PowerState {
     locked: bool,
     suspended: bool,
+    session_inactive: bool,
 }
 
 impl PowerState {
@@ -9,18 +10,21 @@ impl PowerState {
         Self {
             locked: false,
             suspended: false,
+            session_inactive: false,
         }
     }
 
     pub fn apply(&mut self, input: PowerInput) -> Option<&'static str> {
-        let was_asleep = self.locked || self.suspended;
+        let was_asleep = self.locked || self.suspended || self.session_inactive;
         match input {
             PowerInput::Lock => self.locked = true,
             PowerInput::Unlock => self.locked = false,
             PowerInput::Sleep => self.suspended = true,
             PowerInput::Wake => self.suspended = false,
+            PowerInput::SessionInactive => self.session_inactive = true,
+            PowerInput::SessionActive => self.session_inactive = false,
         }
-        let asleep = self.locked || self.suspended;
+        let asleep = self.locked || self.suspended || self.session_inactive;
         match (was_asleep, asleep) {
             (false, true) => Some("sleep"),
             (true, false) => Some("wake"),
@@ -35,6 +39,8 @@ pub enum PowerInput {
     Unlock,
     Sleep,
     Wake,
+    SessionInactive,
+    SessionActive,
 }
 
 #[cfg(test)]
@@ -71,5 +77,29 @@ mod tests {
         assert_eq!(state.apply(PowerInput::Sleep), Some("sleep"));
         assert_eq!(state.apply(PowerInput::Wake), Some("wake"));
         assert_eq!(state.apply(PowerInput::Wake), None);
+    }
+
+    #[test]
+    fn session_inactive_acts_like_lock() {
+        let mut state = PowerState::new();
+        assert_eq!(state.apply(PowerInput::SessionInactive), Some("sleep"));
+        assert_eq!(state.apply(PowerInput::SessionInactive), None);
+        assert_eq!(state.apply(PowerInput::SessionActive), Some("wake"));
+        assert_eq!(state.apply(PowerInput::SessionActive), None);
+    }
+
+    #[test]
+    fn session_inactive_plus_sleep_waits_for_both() {
+        let mut state = PowerState::new();
+        assert_eq!(state.apply(PowerInput::SessionInactive), Some("sleep"));
+        assert_eq!(state.apply(PowerInput::Sleep), None);
+        assert_eq!(state.apply(PowerInput::SessionActive), None);
+        assert_eq!(state.apply(PowerInput::Wake), Some("wake"));
+
+        let mut state = PowerState::new();
+        assert_eq!(state.apply(PowerInput::SessionInactive), Some("sleep"));
+        assert_eq!(state.apply(PowerInput::Sleep), None);
+        assert_eq!(state.apply(PowerInput::Wake), None);
+        assert_eq!(state.apply(PowerInput::SessionActive), Some("wake"));
     }
 }

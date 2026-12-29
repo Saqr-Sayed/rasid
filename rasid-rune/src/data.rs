@@ -1094,7 +1094,10 @@ pub fn spawn_worker(handle: AppHandle<State>, initial_spec: QuerySpec) -> Unboun
                     if login_dirty {
                         let status = rune::login_item_status();
                         login_enabled = status.is_enabled();
-                        login_supported = status.is_supported();
+                        login_supported = crate::logic::platform::login_item_supported(
+                            status,
+                            cfg!(target_os = "macos"),
+                        );
                         login_dirty = false;
                     }
                     if let Some(current) = &spec {

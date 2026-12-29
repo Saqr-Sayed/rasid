@@ -6,4 +6,6 @@ pub mod goals;
 pub mod insights;
 pub mod limits;
 pub mod overview;
+pub mod mac_media;
+pub mod platform;
 pub mod power;
