@@ -329,13 +329,14 @@ fn gauge_card(
 
     let ring = el()
         .key("ov-ring")
-        .size(212.0, 212.0)
+        .size(220.0, 220.0)
         .center()
-        .child(canvas(shape).size(212.0, 212.0))
+        .shrink()
+        .child(canvas(shape).size(220.0, 220.0))
         .child(
             el()
                 .absolute(0.0, 0.0)
-                .size(212.0, 212.0)
+                .size(220.0, 220.0)
                 .center()
                 .child(
                     col()
@@ -343,51 +344,96 @@ fn gauge_card(
                         .gap(3.0)
                         .child(
                             text(card1_label.to_string())
-                                .font(common::style(12.0, 700.0))
+                                .font(common::style(12.5, 700.0))
                                 .color(p.ink_muted),
                         )
                         .child(
                             text(format_duration_lang(lang, Some(ov.card1_total.max(0))))
-                                .font(common::style(30.0, 900.0))
+                                .font(common::style(32.0, 900.0))
                                 .color(p.ink),
                         )
                         .child(
                             text(delta_text)
-                                .font(common::style(11.0, 700.0))
+                                .font(common::style(11.5, 700.0))
                                 .color(delta_color),
                         ),
                 ),
         );
 
-    // Single-column legend of the top three categories plus the combined remainder.
+    // Category cards fill the wide breakdown panel with share bars and percentages.
     let mut legend = col()
         .key("ov-legend")
         .grow(1.0)
         .min_w(0.0)
-        .max_w(360.0)
+        .max_w(560.0)
         .gap(10.0);
     for (idx, (label, secs, color)) in slices.iter().enumerate() {
+        let pct = if total > 0 {
+            ((*secs as f64 * 100.0) / total as f64).round().clamp(0.0, 100.0)
+        } else {
+            0.0
+        };
+        let pct_label = format!("{}%", crate::i18n::num(lang, pct.round() as i64));
+        let mut bar = row()
+            .key(format!("ov-legend-bar-{idx}"))
+            .w_full()
+            .h(6.0)
+            .radius(3.0)
+            .fill(p.track)
+            .child(
+                el()
+                    .grow(pct.max(0.5) as f32)
+                    .h(6.0)
+                    .radius(3.0)
+                    .fill(*color),
+            );
+        if pct < 99.5 {
+            bar = bar.child(el().grow((100.0 - pct).max(0.0) as f32).h(6.0));
+        }
         legend = legend.child(
-            row()
+            col()
                 .key(format!("ov-legend-{idx}"))
                 .w_full()
-                .center_y()
-                .gap(10.0)
-                .child(el().size(8.0, 8.0).radius(4.0).fill(*color).shrink())
+                .gap(7.0)
+                .padding(12.0)
+                .radius(12.0)
+                .fill(p.surface_soft.alpha(0.42))
+                .border(1.0, p.border)
                 .child(
-                    text(label.clone())
-                        .font(common::style(13.0, 600.0))
-                        .color(p.ink_muted)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .truncate(),
+                    row()
+                        .w_full()
+                        .center_y()
+                        .gap(10.0)
+                        .child(
+                            el()
+                                .size(9.0, 9.0)
+                                .radius(5.0)
+                                .fill(*color)
+                                .shrink(),
+                        )
+                        .child(
+                            text(label.clone())
+                                .font(common::style(13.5, 700.0))
+                                .color(p.ink)
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .truncate(),
+                        )
+                        .child(
+                            text(format_duration_lang(lang, Some(*secs)))
+                                .font(common::style(13.0, 800.0))
+                                .color(p.ink)
+                                .shrink(),
+                        )
+                        .child(
+                            text(pct_label)
+                                .key(format!("ov-legend-pct-{idx}"))
+                                .font(common::style(12.0, 700.0))
+                                .color(p.ink_muted)
+                                .shrink(),
+                        ),
                 )
-                .child(
-                    text(format_duration_lang(lang, Some(*secs)))
-                        .font(common::style(13.0, 700.0))
-                        .color(p.ink)
-                        .shrink(),
-                ),
+                .child(bar),
         );
     }
     if slices.is_empty() {
@@ -406,7 +452,7 @@ fn gauge_card(
         .min_h(0.0)
         .items_center()
         .justify_center()
-        .gap(32.0)
+        .gap(36.0)
         .child(ring)
         .child(legend);
 

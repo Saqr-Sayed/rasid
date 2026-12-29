@@ -1169,6 +1169,8 @@ mod tests {
             assert!(tx < mx, "timeline column should be physically left: timeline={tx} main={mx}");
             assert!(gy > cy, "breakdown should sit below chart: chart={cy} gauge={gy}");
             assert!(rt.find("ov-timeline-scroll").is_some());
+            assert!(rt.find("ov-legend-bar-0").is_some(), "breakdown includes share bars");
+            assert!(rt.find("ov-legend-pct-0").is_some(), "breakdown includes percentages");
         }
     }
 
