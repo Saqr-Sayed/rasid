@@ -1,6 +1,8 @@
 //! Scheduled daily/weekly summary schedule and localized notification copy.
 
-use chrono::{Datelike, Duration, Local, TimeZone, Timelike, Weekday};
+use chrono::{DateTime, Datelike, Duration, Local, TimeZone, Timelike, Weekday};
+
+use crate::db::Db;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SummaryPeriod {
@@ -125,6 +127,38 @@ pub fn format_summary(data: &SummaryData, lang: &str) -> (String, String) {
     (title.to_string(), body)
 }
 
+pub fn resolved_lang(db: &Db) -> &'static str {
+    match db.get_setting("lang").as_deref().map(str::trim) {
+        Some("ar") => "ar",
+        Some("en") => "en",
+        _ => {
+            let locale = std::env::var("LC_ALL")
+                .or_else(|_| std::env::var("LC_MESSAGES"))
+                .or_else(|_| std::env::var("LANG"))
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if locale.starts_with("en") { "en" } else { "ar" }
+        }
+    }
+}
+
+/// Check the schedule once and record `summary_last_sent` when a summary is due.
+pub fn check_summary(db: &Db, now: DateTime<Local>, lang: &str) -> Option<(String, String)> {
+    let frequency = db.get_setting("summary_frequency").unwrap_or_default();
+    let last_sent = db.get_setting("summary_last_sent").unwrap_or_default();
+    let period = schedule_due(&frequency, now, &last_sent)?;
+    let (from, to) = summary_range(period, now);
+    let data = SummaryData {
+        period,
+        total_secs: db.activity_total(from, to),
+        top_app: db.get_report(from, to, "app").into_iter().next().map(|(name, _)| name),
+        top_category: db.get_report(from, to, "category").into_iter().next().map(|(name, _)| name),
+    };
+    let result = format_summary(&data, lang);
+    db.set_setting("summary_last_sent", &now.format("%Y-%m-%d").to_string());
+    Some(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -160,6 +194,47 @@ mod tests {
         let (w_from, w_to) = summary_range(SummaryPeriod::Weekly, now);
         assert_eq!(w_from, dt(2026, 12, 26, 0, 0).timestamp());
         assert_eq!(w_to, now.timestamp());
+    }
+
+    fn temp_db_path() -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "rasid-summary-test-{}-{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ))
+    }
+
+    #[test]
+    fn resolved_lang_prefers_saved_setting() {
+        let path = temp_db_path();
+        let db = Db::open(&path);
+        db.set_setting("lang", "en");
+        assert_eq!(resolved_lang(&db), "en");
+        db.set_setting("lang", "ar");
+        assert_eq!(resolved_lang(&db), "ar");
+        drop(db);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn check_summary_fires_once_and_records_last_sent() {
+        let path = temp_db_path();
+        let db = Db::open(&path);
+        db.set_setting("summary_frequency", "daily");
+        let now = dt(2026, 12, 28, 21, 0);
+        let (title, body) = check_summary(&db, now, "en").expect("summary due");
+        assert_eq!(title, "Rasid daily summary");
+        assert!(body.contains("Top app: —"), "{body}");
+        assert_eq!(
+            db.get_setting("summary_last_sent").as_deref(),
+            Some("2026-12-28")
+        );
+        assert!(check_summary(&db, now, "en").is_none());
+        drop(db);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
