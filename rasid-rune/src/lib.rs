@@ -89,6 +89,16 @@ pub enum ListsTab {
     Sites,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsTab {
+    #[default]
+    General,
+    Data,
+    Goals,
+    Categories,
+    Lists,
+}
+
 pub const APP_ID: &str = "com.saqr.rasid";
 pub const LOGO_SIZE: f32 = 46.0;
 
@@ -111,6 +121,8 @@ pub struct State {
     pub logo_cache: Option<ImageCache>,
     pub logo_image: Option<Image>,
     // Settings form state.
+    pub settings_tab: SettingsTab,
+    pub pending_confirm: Option<String>,
     pub lists_tab: ListsTab,
     pub settings_search: TextEdit,
     pub add_cat_name: TextEdit,
@@ -167,6 +179,8 @@ impl Default for State {
             worker_tx: None,
             logo_cache: None,
             logo_image: None,
+            settings_tab: SettingsTab::General,
+            pending_confirm: None,
             lists_tab: ListsTab::Apps,
             settings_search: TextEdit::default(),
             add_cat_name: TextEdit::default(),
@@ -294,6 +308,7 @@ impl State {
         let crossed_active_search = (self.view == View::Timeline || view == View::Timeline)
             && !self.searched.text.trim().is_empty();
         self.view = view;
+        self.pending_confirm = None;
         if crossed_on_demand || crossed_active_search {
             self.refresh();
         }
@@ -760,6 +775,22 @@ fn scene_timeline(s: &mut State) {
 fn scene_settings(s: &mut State) {
     seed_scene(s, View::Settings, Period::Day, GroupBy::Category, false, "dark");
 }
+fn scene_settings_data(s: &mut State) {
+    scene_settings(s);
+    s.settings_tab = SettingsTab::Data;
+}
+fn scene_settings_goals(s: &mut State) {
+    scene_settings(s);
+    s.settings_tab = SettingsTab::Goals;
+}
+fn scene_settings_categories(s: &mut State) {
+    scene_settings(s);
+    s.settings_tab = SettingsTab::Categories;
+}
+fn scene_settings_lists(s: &mut State) {
+    scene_settings(s);
+    s.settings_tab = SettingsTab::Lists;
+}
 fn scene_english(s: &mut State) {
     seed_scene(s, View::Overview, Period::Week, GroupBy::Category, true, "dark");
 }
@@ -790,11 +821,15 @@ pub fn app() -> App<State> {
             ("analysis-content", scene_analysis_content),
             ("timeline", scene_timeline),
             ("settings", scene_settings),
+            ("settings-data", scene_settings_data),
+            ("settings-goals", scene_settings_goals),
+            ("settings-categories", scene_settings_categories),
+            ("settings-lists", scene_settings_lists),
             ("english", scene_english),
             ("dark", scene_dark),
             ("light", scene_light),
         ],
-        min_size: Some((980.0, 680.0)),
+        min_size: Some((1100.0, 720.0)),
         setup: Some(setup_logo),
         fonts: FONTS,
         families: ("Cairo", "ui-monospace"),
@@ -1175,6 +1210,60 @@ mod tests {
     }
 
     #[test]
+    fn overview_layout_does_not_overlap_at_min_window_size() {
+        for scene in [scene_overview as fn(&mut State), scene_english] {
+            let mut state = State::default();
+            scene(&mut state);
+            let mut rt = Runtime::new(
+                state,
+                ui::view,
+                (1100.0, 720.0),
+                Env { system_dark: false, scale: 1.0 },
+            );
+            rt.frame(0.0);
+            assert!(rt.duplicate_keys().is_empty());
+            let rect = |key: &str| {
+                rt.elements()
+                    .into_iter()
+                    .find(|e| e.key.as_deref() == Some(key))
+                    .unwrap_or_else(|| panic!("missing {key}"))
+                    .rect
+            };
+            let card = rect("overview-card");
+            let gauge = rect("overview-gauge");
+            let main = rect("overview-main");
+            let ring = rect("ov-ring");
+            let legend = rect("ov-legend");
+            assert!(gauge[1] >= card[1] + card[3] - 0.5, "gauge overlaps chart: chart={card:?} gauge={gauge:?}");
+            assert!(gauge[0] >= main[0] - 0.5 && gauge[0] + gauge[2] <= main[0] + main[2] + 0.5, "gauge escapes main column");
+            for (name, r) in [("ring", ring), ("legend", legend)] {
+                assert!(
+                    r[0] >= gauge[0] && r[0] + r[2] <= gauge[0] + gauge[2] + 0.5,
+                    "{name} escapes gauge horizontally: {r:?} gauge={gauge:?}"
+                );
+                assert!(
+                    r[1] >= gauge[1] && r[1] + r[3] <= gauge[1] + gauge[3] + 0.5,
+                    "{name} escapes gauge vertically: {r:?} gauge={gauge:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn settings_hides_limit_banners() {
+        let mut state = State::default();
+        scene_settings(&mut state);
+        let mut rt = Runtime::new(
+            state,
+            ui::view,
+            (1400.0, 900.0),
+            Env { system_dark: false, scale: 1.0 },
+        );
+        rt.frame(0.0);
+        assert!(rt.find("banner-snooze-site:youtube.com").is_none());
+    }
+
+    #[test]
     fn overview_preview_lists_newest_activity_first() {
         let mut state = State::default();
         scene_overview(&mut state);
@@ -1236,6 +1325,98 @@ mod tests {
         assert!(mounted < 200, "only visible preview rows are mounted, got {mounted}");
         assert!(rt.find("ov-log-1").is_some());
         assert!(rt.find("ov-log-5000").is_none());
+    }
+
+    #[test]
+    fn insights_use_balanced_cards_and_fill_the_heatmap() {
+        let mut state = State::default();
+        scene_insights(&mut state);
+        let pct_media = state
+            .snapshot
+            .goal_progress
+            .iter()
+            .find(|g| g.goal.key() == "category:media")
+            .expect("media goal progress")
+            .percent;
+        let mut rt = Runtime::new(state, ui::view, (1400.0, 900.0), Env { system_dark: false, scale: 1.0 });
+        rt.frame(0.0);
+        let rect = |key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"))
+                .rect
+        };
+        let cards = [
+            "insight-active-days",
+            "insight-top-app",
+            "insight-top-site",
+            "insight-top-category",
+            "insight-peak-hour",
+            "insight-longest-block",
+            "insight-switches",
+            "insight-night",
+            "insight-away",
+        ];
+        for key in cards {
+            let r = rect(key);
+            assert!(r[2] >= 250.0, "{key} should be readable, width={}", r[2]);
+        }
+        let mut rows: Vec<i32> = cards.iter().map(|k| rect(k)[1].round() as i32).collect();
+        rows.sort();
+        rows.dedup();
+        assert_eq!(rows.len(), 3, "nine cards lay out as three rows");
+        assert!(rt.find("heat-axis").is_some(), "heatmap hour axis");
+        assert!(rt.find("heat-legend").is_some(), "heatmap legend");
+        assert!(rect("heat-0-0")[2] > 24.0, "heatmap cells expand across the row");
+        let track = rect("goal-track-category:media");
+        let fill = rect("goal-fill-category:media");
+        let expected = track[2] * (pct_media as f32 / 100.0);
+        assert!((fill[2] - expected).abs() <= 4.0, "goal bar scales with card: fill={} expected={expected}", fill[2]);
+    }
+
+    #[test]
+    fn analysis_uses_summary_and_western_percentages() {
+        let mut state = State::default();
+        scene_analysis(&mut state);
+        let mut rt = Runtime::new(state, ui::view, (1400.0, 900.0), Env { system_dark: false, scale: 1.0 });
+        rt.frame(0.0);
+        assert!(rt.find("analysis-summary").is_some());
+        assert!(rt.find("analysis-total").is_some());
+        let value = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("report-value-")))
+            .expect("report value");
+        let text = value.text.unwrap_or_default();
+        assert!(text.contains('%'), "percent missing: {text}");
+        assert!(
+            !text.chars().any(|c| ('\u{0660}'..='\u{0669}').contains(&c)),
+            "percent should use Western digits: {text}"
+        );
+    }
+
+    #[test]
+    fn timeline_ribbon_has_axis_and_accessible_label() {
+        let mut state = State::default();
+        scene_timeline(&mut state);
+        let mut rt = Runtime::new(state, ui::view, (1400.0, 900.0), Env { system_dark: false, scale: 1.0 });
+        rt.frame(0.0);
+        assert!(rt.find("timeline-axis").is_some());
+        let ribbon = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("tl-ribbon"))
+            .expect("ribbon");
+        assert!(ribbon.label.is_some(), "ribbon needs a label");
+        let labels: Vec<String> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("tl-axis-")))
+            .filter_map(|e| e.text)
+            .collect();
+        assert!(labels.iter().any(|l| l == "00:00"), "axis labels: {labels:?}");
+        assert!(labels.iter().any(|l| l == "24:00"), "axis labels: {labels:?}");
     }
 
     #[test]
@@ -1333,6 +1514,7 @@ mod tests {
         scene_settings(&mut state);
         let mut rt = Runtime::new(state, ui::view, (1400.0, 900.0), Env { system_dark: false, scale: 1.0 });
         rt.frame(0.0);
+        click(&mut rt, "settings-tab-categories");
         assert!(rt.find("cat-limit-input-1").is_some());
         assert!(rt.find("cat-limit-save-1").is_some());
         assert!(rt.find("cat-limit-clear-1").is_some());
@@ -1341,6 +1523,7 @@ mod tests {
         click(&mut rt, "cat-members-1");
         assert_eq!(rt.state.open_members, Some(1));
         assert!(rt.duplicate_keys().is_empty());
+        click(&mut rt, "settings-tab-general");
         rt.update(|_, tx| tx.scroll_key_to("settings-startup", 0.0));
         rt.frame(1.0 / 60.0);
         click(&mut rt, "settings-startup");
@@ -1375,18 +1558,11 @@ mod tests {
         state.goal_kind = "app".into();
         let mut rt = Runtime::new(state, ui::view, (1400.0, 900.0), Env { system_dark: false, scale: 1.0 });
         rt.frame(0.0);
+        for key in ["idle-300", "idle-600", "idle-900"] {
+            assert!(rt.find(key).is_some(), "missing general settings key {key}");
+        }
+        click(&mut rt, "settings-tab-categories");
         for key in [
-            "settings-goals",
-            "goal-add-target",
-            "goal-add-minutes",
-            "goal-kind-app",
-            "goal-kind-category",
-            "goal-kind-site",
-            "goal-dir-max",
-            "goal-dir-min",
-            "goal-add",
-            "goal-row-category:media",
-            "goal-remove-category:media",
             "sched-editor-cat-1",
             "sched-save-cat-1",
             "sched-day-cat-1-0",
@@ -1403,11 +1579,8 @@ mod tests {
             "rule-add",
             "rule-row-1",
             "rule-remove-1",
-            "idle-300",
-            "idle-600",
-            "idle-900",
         ] {
-            assert!(rt.find(key).is_some(), "missing settings key {key}");
+            assert!(rt.find(key).is_some(), "missing category settings key {key}");
         }
         assert!(rt.duplicate_keys().is_empty());
         let before = rt.state.limit_rule_for("category", "media").unwrap().days_mask;
@@ -1416,6 +1589,24 @@ mod tests {
         click(&mut rt, "sched-day-cat-1-0");
         let after = rt.state.limit_rule_for("category", "media").unwrap().days_mask;
         assert_eq!(after, before ^ 1);
+
+        click(&mut rt, "settings-tab-goals");
+        for key in [
+            "settings-goals",
+            "goal-add-target",
+            "goal-add-minutes",
+            "goal-kind-app",
+            "goal-kind-category",
+            "goal-kind-site",
+            "goal-dir-max",
+            "goal-dir-min",
+            "goal-add",
+            "goal-row-category:media",
+            "goal-remove-category:media",
+        ] {
+            assert!(rt.find(key).is_some(), "missing goal settings key {key}");
+        }
+        assert!(rt.duplicate_keys().is_empty());
         rt.update(|_, tx| tx.scroll_key_to("goal-add", 0.0));
         rt.frame(1.0 / 60.0);
         click(&mut rt, "goal-add");
@@ -1424,7 +1615,97 @@ mod tests {
         rt.update(|_, tx| tx.scroll_key_to("goal-remove-app:firefox", 0.0));
         rt.frame(1.0 / 60.0);
         click(&mut rt, "goal-remove-app:firefox");
+        assert!(rt.state.snapshot.goals.iter().any(|g| g.target == "firefox"), "first click only asks for confirmation");
+        assert!(rt.find("goal-remove-app:firefox-confirm").is_some());
+        click(&mut rt, "goal-remove-app:firefox-confirm");
         assert!(!rt.state.snapshot.goals.iter().any(|g| g.target == "firefox"));
+    }
+
+    #[test]
+    fn settings_tabs_split_sections_and_keep_colors_truthful() {
+        let mut state = State::default();
+        scene_settings(&mut state);
+        let mut rt = Runtime::new(state, ui::view, (1400.0, 900.0), Env { system_dark: false, scale: 1.0 });
+        rt.frame(0.0);
+        assert!(rt.find("settings-general").is_some());
+        for key in ["settings-data", "settings-goals", "settings-categories", "settings-lists"] {
+            assert!(rt.find(key).is_none(), "{key} should be on another tab");
+        }
+        for key in [
+            "settings-tab-general",
+            "settings-tab-data",
+            "settings-tab-goals",
+            "settings-tab-categories",
+            "settings-tab-lists",
+        ] {
+            assert!(rt.find(key).is_some(), "missing tab {key}");
+        }
+        click(&mut rt, "settings-tab-data");
+        assert!(rt.find("settings-data").is_some());
+        assert!(rt.find("settings-general").is_none());
+        for key in ["data-backup-path", "data-export-path", "data-json-path", "data-restore-path"] {
+            assert!(rt.find(key).is_some(), "missing data path field {key}");
+        }
+        click(&mut rt, "settings-tab-lists");
+        assert!(rt.find("settings-lists").is_some());
+        let label = rt
+            .elements()
+            .into_iter()
+            .filter_map(|e| e.text)
+            .find(|t| t.contains("المؤرشفة"))
+            .expect("archived toggle text");
+        assert!(!label.starts_with("▾▸") && !label.starts_with("▾▾"), "double chevron: {label}");
+        click(&mut rt, "archived-toggle");
+        let label = rt
+            .elements()
+            .into_iter()
+            .filter_map(|e| e.text)
+            .find(|t| t.contains("المؤرشفة"))
+            .expect("archived toggle text");
+        assert!(!label.starts_with("▾▾"), "double chevron when open: {label}");
+
+        click(&mut rt, "settings-tab-categories");
+        let swatch = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("cat-swatch-1")).expect("swatch");
+        let color = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("cat-color-1")).expect("color field");
+        let hex = color.label.expect("color label");
+        assert_eq!(
+            swatch.fill,
+            crate::theme::parse_hex(&hex).expect("valid effective hex"),
+            "settings hex {hex} must match rendered swatch"
+        );
+        assert!(rt.duplicate_keys().is_empty());
+    }
+
+    #[test]
+    fn destructive_settings_actions_require_confirmation() {
+        let mut state = State::default();
+        scene_settings(&mut state);
+        let mut rt = Runtime::new(state, ui::view, (1400.0, 900.0), Env { system_dark: false, scale: 1.0 });
+        rt.frame(0.0);
+        click(&mut rt, "settings-tab-categories");
+        assert_eq!(rt.state.snapshot.category_rules.len(), 1);
+        rt.update(|_, tx| tx.scroll_key_to("rule-remove-1", 0.0));
+        rt.frame(1.0 / 60.0);
+        click(&mut rt, "rule-remove-1");
+        assert_eq!(rt.state.snapshot.category_rules.len(), 1, "rule removal waits for confirmation");
+        assert!(rt.find("rule-remove-1-confirm").is_some());
+        click(&mut rt, "rule-remove-1-cancel");
+        assert!(rt.find("rule-remove-1-confirm").is_none());
+        click(&mut rt, "rule-remove-1");
+        click(&mut rt, "rule-remove-1-confirm");
+        assert!(rt.state.snapshot.category_rules.is_empty());
+
+        click(&mut rt, "settings-tab-data");
+        rt.update(|_, tx| tx.scroll_key_to("retention-prune", 0.0));
+        rt.frame(1.0 / 60.0);
+        click(&mut rt, "retention-prune");
+        assert!(rt.find("retention-prune-confirm").is_some(), "prune waits for confirmation");
+        click(&mut rt, "retention-prune-cancel");
+        assert!(rt.find("retention-prune-confirm").is_none());
+        click(&mut rt, "retention-prune");
+        click(&mut rt, "retention-prune-confirm");
+        assert!(rt.find("retention-prune-confirm").is_none());
+        assert!(rt.duplicate_keys().is_empty());
     }
 
     #[test]
@@ -1451,6 +1732,7 @@ mod tests {
         state.restore_path.replace_text("/tmp/rasid-restore.db");
         let mut rt = Runtime::new(state, ui::view, (1400.0, 900.0), Env { system_dark: false, scale: 1.0 });
         rt.frame(0.0);
+        click(&mut rt, "settings-tab-data");
         for key in [
             "settings-data",
             "data-backup-path",

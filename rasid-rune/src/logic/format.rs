@@ -7,7 +7,7 @@
 //! to the UI layer (gettext), keeping this module locale-free and testable.
 
 /// Format a duration in seconds: `None`/non-positive → "—",
-/// `< 1h` → "Mm Ss", otherwise → "Hh Mm".
+/// `< 1h` → "Mm" or "Mm Ss", otherwise → "Hh" or "Hh Mm".
 pub fn format_duration(secs: Option<i64>) -> String {
     let secs = match secs {
         Some(s) if s > 0 => s,
@@ -16,13 +16,18 @@ pub fn format_duration(secs: Option<i64>) -> String {
     let m = secs / 60;
     let s = secs % 60;
     if m >= 60 {
-        format!("{}h {}m", m / 60, m % 60)
-    } else {
+        let (h, rem) = (m / 60, m % 60);
+        if rem > 0 { format!("{h}h {rem}m") } else { format!("{h}h") }
+    } else if m == 0 {
+        format!("{s}s")
+    } else if s > 0 {
         format!("{m}m {s}s")
+    } else {
+        format!("{m}m")
     }
 }
 
-/// Localized duration with Arabic-Indic digits and compact Arabic units.
+/// Localized compact duration with Western digits and Arabic units.
 pub fn format_duration_lang(lang: crate::i18n::Lang, secs: Option<i64>) -> String {
     let secs = match secs {
         Some(s) if s > 0 => s,
@@ -35,9 +40,18 @@ pub fn format_duration_lang(lang: crate::i18n::Lang, secs: Option<i64>) -> Strin
         crate::i18n::Lang::Ar => {
             let num = crate::i18n::num;
             if m >= 60 {
-                format!("{}س {}د", num(lang, m / 60), num(lang, m % 60))
-            } else {
+                let (h, rem) = (m / 60, m % 60);
+                if rem > 0 {
+                    format!("{}س {}د", num(lang, h), num(lang, rem))
+                } else {
+                    format!("{}س", num(lang, h))
+                }
+            } else if m == 0 {
+                format!("{}ث", num(lang, s))
+            } else if s > 0 {
                 format!("{}د {}ث", num(lang, m), num(lang, s))
+            } else {
+                format!("{}د", num(lang, m))
             }
         }
     }
@@ -68,18 +82,24 @@ mod tests {
     }
 
     #[test]
-    fn format_hours() {
+    fn format_compact_durations() {
+        assert_eq!(format_duration(Some(30)), "30s");
+        assert_eq!(format_duration(Some(60)), "1m");
         assert_eq!(format_duration(Some(3720)), "1h 2m");
-        assert_eq!(format_duration(Some(3600)), "1h 0m");
+        assert_eq!(format_duration(Some(3600)), "1h");
+        assert_eq!(format_duration(Some(3630)), "1h");
     }
 
     #[test]
-    fn localized_durations_use_arabic_digits() {
+    fn localized_durations_are_compact_with_western_digits() {
         use crate::i18n::Lang;
         assert_eq!(format_duration_lang(Lang::En, Some(90)), "1m 30s");
         assert_eq!(format_duration_lang(Lang::En, Some(3720)), "1h 2m");
-        assert_eq!(format_duration_lang(Lang::Ar, Some(90)), "١د ٣٠ث");
-        assert_eq!(format_duration_lang(Lang::Ar, Some(3720)), "١س ٢د");
+        assert_eq!(format_duration_lang(Lang::Ar, Some(30)), "30ث");
+        assert_eq!(format_duration_lang(Lang::Ar, Some(90)), "1د 30ث");
+        assert_eq!(format_duration_lang(Lang::Ar, Some(3720)), "1س 2د");
+        assert_eq!(format_duration_lang(Lang::Ar, Some(3600)), "1س");
+        assert_eq!(format_duration_lang(Lang::Ar, Some(60)), "1د");
         assert_eq!(format_duration_lang(Lang::Ar, None), "—");
         assert_eq!(format_duration_lang(Lang::Ar, Some(0)), "—");
     }

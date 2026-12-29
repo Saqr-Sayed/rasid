@@ -1988,7 +1988,7 @@ mod tests {
         let msg = due_limit_notifications(&category, Lang::Ar, &mut last_ar, now);
         assert_eq!(msg.len(), 1);
         assert!(msg[0].1.contains("وسائط"));
-        assert!(msg[0].1.contains("١٢٠"));
+        assert!(msg[0].1.contains("120"));
     }
 
     #[test]

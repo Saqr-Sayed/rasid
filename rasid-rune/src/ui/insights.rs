@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
-use rune::{Color, El, GrowthSpec, ScrollSpec, col, el, row, text};
+use rune::{Color, Direction, El, GrowthSpec, ScrollSpec, col, el, row, text};
 
 use super::common;
 use crate::i18n::{category_label, num, t, t_count, tf, tf_count, Lang};
@@ -46,9 +46,9 @@ fn stat_card(
     }
     col()
         .key(key)
-        .w(230.0)
         .min_h(118.0)
         .grow(1.0)
+        .min_w(0.0)
         .padding(16.0)
         .radius(14.0)
         .fill(p.surface_soft.alpha(0.55))
@@ -77,23 +77,54 @@ fn heatmap_section(s: &crate::State, p: Palette, lang: Lang) -> El {
         .copied()
         .max()
         .unwrap_or(0);
+    let mut legend = row()
+        .key("heat-legend")
+        .gap(5.0)
+        .center_y()
+        .child(
+            text(t(lang, "insights.heat.less"))
+                .font(common::style(11.0, 600.0))
+                .color(p.ink_muted),
+        );
+    for alpha in [0.0f32, 0.35, 0.7, 1.0] {
+        legend = legend.child(
+            el()
+                .size(10.0, 10.0)
+                .radius(3.0)
+                .fill(if alpha == 0.0 { p.track.alpha(0.5) } else { p.accent.alpha(0.08 + 0.87 * alpha) }),
+        );
+    }
+    legend = legend.child(
+        text(t(lang, "insights.heat.more"))
+            .font(common::style(11.0, 600.0))
+            .color(p.ink_muted),
+    );
     let mut grid = col()
         .key("insights-heatmap")
         .w_full()
         .gap(10.0)
         .child(
-            text(t(lang, "insights.heatmap"))
-                .font(common::style(15.0, 800.0))
-                .color(p.ink),
+            row()
+                .w_full()
+                .center_y()
+                .gap(8.0)
+                .child(
+                    text(t(lang, "insights.heatmap"))
+                        .font(common::style(15.0, 800.0))
+                        .color(p.ink)
+                        .grow(1.0),
+                )
+                .child(legend),
         );
     let mut rows = col().w_full().gap(4.0);
     for d in 0..7u32 {
-        let mut row_cells = row().gap(3.0).center_y();
+        let mut row_cells = row().w_full().dir(Direction::Ltr).gap(3.0).center_y();
         row_cells = row_cells.child(
             text(t(lang, &format!("weekdays.short.{d}")))
                 .font(common::style(11.0, 700.0))
                 .color(p.ink_muted)
-                .w(34.0),
+                .w(38.0)
+                .shrink(),
         );
         for h in 0..24usize {
             let secs = ins.heatmap[d as usize][h];
@@ -107,7 +138,7 @@ fn heatmap_section(s: &crate::State, p: Palette, lang: Lang) -> El {
                 "insights.heatCell",
                 &[
                     ("day", &t(lang, &format!("weekdays.short.{d}"))),
-                    ("hour", &format!("{}:{}", if h < 10 && lang == Lang::Ar { format!("٠{h}") } else if lang == Lang::Ar { num(lang, h as i64) } else { format!("{h:02}") }, if lang == Lang::Ar { "٠٠" } else { "00" })),
+                    ("hour", &format!("{h:02}:00")),
                     ("duration", &format_duration_lang(lang, Some(secs))),
                 ],
             );
@@ -116,14 +147,34 @@ fn heatmap_section(s: &crate::State, p: Palette, lang: Lang) -> El {
                     .key(format!("heat-{d}-{h}"))
                     .role("img")
                     .label(label)
-                    .size(14.0, 14.0)
-                    .radius(3.0)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .h(16.0)
+                    .radius(4.0)
                     .fill(if secs > 0 { p.accent.alpha(alpha) } else { p.track.alpha(0.5) }),
             );
         }
         rows = rows.child(row_cells);
     }
     grid = grid.child(rows);
+    let mut axis = row().key("heat-axis").w_full().dir(Direction::Ltr).gap(3.0).center_y();
+    axis = axis.child(el().w(38.0).shrink());
+    for h in 0..24usize {
+        let label = if h % 3 == 0 { format!("{h:02}:00") } else { String::new() };
+        axis = axis.child(
+            el()
+                .key(format!("heat-hour-{h}"))
+                .grow(1.0)
+                .min_w(0.0)
+                .center()
+                .child(
+                    text(label)
+                        .font(common::style(10.0, 600.0))
+                        .color(p.ink_muted),
+                ),
+        );
+    }
+    grid = grid.child(axis);
     grid
 }
 
@@ -169,7 +220,6 @@ fn goal_cards(s: &crate::State, p: Palette, lang: Lang) -> El {
         let status = t(lang, if gp.met { "insights.met" } else { "insights.notMet" });
         let streak = t_count(lang, "insights.streakDays", gp.streak as i64);
         let bar_color = if gp.met { p.positive } else { p.accent };
-        let fill_w = (180.0 * gp.percent as f32 / 100.0).clamp(0.0, 180.0);
         let card = col()
             .key(format!("goal-card-{key}"))
             .w(240.0)
@@ -206,11 +256,19 @@ fn goal_cards(s: &crate::State, p: Palette, lang: Lang) -> El {
             )
             .child(
                 el()
+                    .key(format!("goal-track-{key}"))
                     .w_full()
                     .h(6.0)
                     .radius(3.0)
                     .fill(p.track)
-                    .child(el().w(fill_w).h(6.0).radius(3.0).fill(bar_color)),
+                    .child(
+                        el()
+                            .key(format!("goal-fill-{key}"))
+                            .w_frac((gp.percent / 100.0).clamp(0.0, 1.0) as f32)
+                            .h(6.0)
+                            .radius(3.0)
+                            .fill(bar_color),
+                    ),
             )
             .child(
                 row()
@@ -492,23 +550,29 @@ pub fn page(s: &crate::State, p: Palette, lang: Lang) -> El {
         p.positive
     };
 
-    let hero = col()
+    let hero = row()
         .key("insight-total")
         .w_full()
+        .center_y()
         .padding(18.0)
         .radius(16.0)
         .fill(p.surface_soft.alpha(0.55))
         .border(1.0, p.border)
-        .gap(4.0)
+        .gap(16.0)
         .child(
-            text(t(lang, "insights.total"))
-                .font(common::style(13.0, 700.0))
-                .color(p.ink_muted),
-        )
-        .child(
-            text(format_duration_lang(lang, Some(ins.week_total.max(0))))
-                .font(common::style(34.0, 900.0))
-                .color(p.ink),
+            col()
+                .gap(4.0)
+                .grow(1.0)
+                .child(
+                    text(t(lang, "insights.total"))
+                        .font(common::style(13.0, 700.0))
+                        .color(p.ink_muted),
+                )
+                .child(
+                    text(format_duration_lang(lang, Some(ins.week_total.max(0))))
+                        .font(common::style(34.0, 900.0))
+                        .color(p.ink),
+                ),
         )
         .child(
             text(delta_text)
@@ -525,92 +589,100 @@ pub fn page(s: &crate::State, p: Palette, lang: Lang) -> El {
     let (longest, longest_secs) = option_value(&ins.longest_block, lang);
     let peak = ins
         .peak_hour
-        .map(|h| {
-            if lang == Lang::Ar {
-                format!("{}:٠٠", if h < 10 { format!("٠{h}") } else { num(lang, h as i64) })
-            } else {
-                format!("{h:02}:00")
-            }
-        })
+        .map(|h| format!("{h:02}:00"))
         .unwrap_or_else(|| t(lang, "insights.none"));
 
-    let grid = row()
+    let grid = col()
         .key("insights-grid")
         .w_full()
-        .flex_wrap()
         .gap(12.0)
-        .child(stat_card(
-            "insight-active-days",
-            t(lang, "insights.activeDays"),
-            t_count(lang, "insights.days", ins.active_days as i64),
-            None,
-            p.info,
-            p,
-        ))
-        .child(stat_card(
-            "insight-top-app",
-            t(lang, "insights.topApp"),
-            top_app,
-            app_secs,
-            p.accent,
-            p,
-        ))
-        .child(stat_card(
-            "insight-top-site",
-            t(lang, "insights.topSite"),
-            top_site,
-            site_secs,
-            p.accent_2,
-            p,
-        ))
-        .child(stat_card(
-            "insight-top-category",
-            t(lang, "insights.topCategory"),
-            top_cat.0,
-            top_cat.1,
-            p.positive,
-            p,
-        ))
-        .child(stat_card(
-            "insight-peak-hour",
-            t(lang, "insights.peakHour"),
-            peak,
-            None,
-            p.info,
-            p,
-        ))
-        .child(stat_card(
-            "insight-longest-block",
-            t(lang, "insights.longestBlock"),
-            longest_secs.unwrap_or_else(|| t(lang, "insights.none")),
-            Some(longest),
-            p.accent,
-            p,
-        ))
-        .child(stat_card(
-            "insight-switches",
-            t(lang, "insights.switches"),
-            num(lang, ins.switches as i64),
-            None,
-            p.accent_2,
-            p,
-        ))
-        .child(stat_card(
-            "insight-night",
-            t(lang, "insights.night"),
-            format_duration_lang(lang, Some(ins.night_total.max(0))),
-            None,
-            p.info,
-            p,
-        ))
-        .child(stat_card(
-            "insight-away",
-            t(lang, "insights.away"),
-            format_duration_lang(lang, Some(ins.away_total.max(0))),
-            None,
-            p.accent_2,
-            p,
-        ));
+        .child(
+            row()
+                .w_full()
+                .gap(12.0)
+                .child(stat_card(
+                    "insight-active-days",
+                    t(lang, "insights.activeDays"),
+                    t_count(lang, "insights.days", ins.active_days as i64),
+                    None,
+                    p.info,
+                    p,
+                ))
+                .child(stat_card(
+                    "insight-top-app",
+                    t(lang, "insights.topApp"),
+                    top_app,
+                    app_secs,
+                    p.accent,
+                    p,
+                ))
+                .child(stat_card(
+                    "insight-top-site",
+                    t(lang, "insights.topSite"),
+                    top_site,
+                    site_secs,
+                    p.accent_2,
+                    p,
+                )),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(12.0)
+                .child(stat_card(
+                    "insight-top-category",
+                    t(lang, "insights.topCategory"),
+                    top_cat.0,
+                    top_cat.1,
+                    p.positive,
+                    p,
+                ))
+                .child(stat_card(
+                    "insight-peak-hour",
+                    t(lang, "insights.peakHour"),
+                    peak,
+                    None,
+                    p.info,
+                    p,
+                ))
+                .child(stat_card(
+                    "insight-longest-block",
+                    t(lang, "insights.longestBlock"),
+                    longest_secs.unwrap_or_else(|| t(lang, "insights.none")),
+                    Some(longest),
+                    p.accent,
+                    p,
+                )),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(12.0)
+                .child(stat_card(
+                    "insight-switches",
+                    t(lang, "insights.switches"),
+                    num(lang, ins.switches as i64),
+                    None,
+                    p.accent_2,
+                    p,
+                ))
+                .child(stat_card(
+                    "insight-night",
+                    t(lang, "insights.night"),
+                    format_duration_lang(lang, Some(ins.night_total.max(0))),
+                    None,
+                    p.info,
+                    p,
+                ))
+                .child(stat_card(
+                    "insight-away",
+                    t(lang, "insights.away"),
+                    format_duration_lang(lang, Some(ins.away_total.max(0))),
+                    None,
+                    p.accent_2,
+                    p,
+                )),
+        );
 
     common::panel(p)
         .key("insights-page")

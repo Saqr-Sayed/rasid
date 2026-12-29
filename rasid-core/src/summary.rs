@@ -54,19 +54,6 @@ pub fn summary_range(period: SummaryPeriod, now: chrono::DateTime<Local>) -> (i6
     (from, now.timestamp())
 }
 
-fn digits(arabic: bool, value: &str) -> String {
-    if !arabic {
-        return value.to_string();
-    }
-    value
-        .chars()
-        .map(|c| match c {
-            '0'..='9' => char::from_u32('٠' as u32 + (c as u32 - '0' as u32)).unwrap(),
-            other => other,
-        })
-        .collect()
-}
-
 fn duration(arabic: bool, secs: i64) -> String {
     if secs <= 0 {
         return "—".to_string();
@@ -74,15 +61,20 @@ fn duration(arabic: bool, secs: i64) -> String {
     let m = secs / 60;
     let s = secs % 60;
     if m >= 60 {
+        let (h, rem) = (m / 60, m % 60);
         if arabic {
-            format!("{}س {}د", digits(true, &(m / 60).to_string()), digits(true, &(m % 60).to_string()))
+            if rem > 0 { format!("{h}س {rem}د") } else { format!("{h}س") }
+        } else if rem > 0 {
+            format!("{h}h {rem}m")
         } else {
-            format!("{}h {}m", m / 60, m % 60)
+            format!("{h}h")
         }
     } else if arabic {
-        format!("{}د {}ث", digits(true, &m.to_string()), digits(true, &s.to_string()))
-    } else {
+        if s > 0 { format!("{m}د {s}ث") } else { format!("{m}د") }
+    } else if s > 0 {
         format!("{m}m {s}s")
+    } else {
+        format!("{m}m")
     }
 }
 
@@ -171,7 +163,7 @@ mod tests {
     }
 
     #[test]
-    fn summary_copy_is_localized_with_arabic_digits() {
+    fn summary_copy_is_localized_with_western_digits() {
         let data = SummaryData {
             period: SummaryPeriod::Daily,
             total_secs: 8100,
@@ -186,7 +178,7 @@ mod tests {
 
         let (ar_title, ar_body) = format_summary(&data, "ar");
         assert_eq!(ar_title, "ملخص راصد اليومي");
-        assert!(ar_body.contains("اليوم: ٢س ١٥د"), "{ar_body}");
+        assert!(ar_body.contains("اليوم: 2س 15د"), "{ar_body}");
         assert!(ar_body.contains("أكثر تطبيق: Firefox"));
         assert!(ar_body.contains("أكثر فئة: إنتاجية"));
         let weekly = SummaryData {

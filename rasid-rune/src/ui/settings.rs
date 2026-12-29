@@ -5,7 +5,7 @@ use crate::data::Command;
 use crate::i18n::{category_label, num, t, t_count, tf, tf_count, Lang};
 use crate::logic::limits::{format_time_minute, parse_time_minute};
 use crate::theme::{parse_hex, Palette};
-use crate::{ListsTab, State};
+use crate::{ListsTab, SettingsTab, State};
 
 fn section(key: &'static str, p: Palette, title: String, children: Vec<El>) -> El {
     let mut c = col()
@@ -285,15 +285,28 @@ fn schedule_editor(
     let rule = s.limit_rule_for(kind, target)?.clone();
     let start_key = format!("sched-start-{tag}");
     let end_key = format!("sched-end-{tag}");
-    let mut days = row().w_full().flex_wrap().gap(4.0).center_y();
+    let mut days = row().key(format!("sched-days-{tag}")).w_full().flex_wrap().gap(4.0).center_y();
     for d in 0..7u32 {
         let label = t(lang, &format!("weekdays.short.{d}"));
         let active = rule.applies_dow(d);
         let kind_c = kind.to_string();
         let target_c = target.to_string();
         days = days.child(
-            common::pill(format!("sched-day-{tag}-{d}"), &label, active, p).on_press(
-                move |s: &mut State| {
+            el()
+                .key(format!("sched-day-{tag}-{d}"))
+                .role("button")
+                .label(label.clone())
+                .focusable(true)
+                .press_on_return()
+                .cursor(Cursor::Pointer)
+                .grow(1.0)
+                .center()
+                .py(7.0)
+                .radius(999.0)
+                .fill(if active { p.accent.alpha(0.16) } else { p.surface_soft })
+                .border(1.0, if active { p.accent.alpha(0.5) } else { p.border })
+                .hover_fill(if active { p.accent.alpha(0.22) } else { p.surface_soft.alpha(0.8) })
+                .on_press(move |s: &mut State| {
                     let Some(rule) = s.limit_rule_for(&kind_c, &target_c).cloned() else {
                         return;
                     };
@@ -304,8 +317,12 @@ fn schedule_editor(
                         rule.end_minute,
                         rule.days_mask ^ (1i64 << d),
                     );
-                },
-            ),
+                })
+                .child(
+                    text(label)
+                        .font(common::style(12.0, 700.0))
+                        .color(if active { p.accent } else { p.ink_muted }),
+                ),
         );
     }
     let range_label = tf(
@@ -372,10 +389,49 @@ fn schedule_editor(
                         .on_press(move |s: &mut State| {
                             save_schedule_row(s, &save_kind, &save_target, &save_tag)
                         }),
-                    )
-                    .child(days),
-            ),
+                    ),
+            )
+            .child(days),
     )
+}
+
+fn destructive_button(
+    key: String,
+    label: &str,
+    p: Palette,
+    lang: Lang,
+    armed: bool,
+    on_confirm: impl Fn(&mut State) + Clone + 'static,
+) -> El {
+    if armed {
+        let cancel_key = key.clone();
+        let confirm = common::text_button(
+            format!("{key}-confirm"),
+            &t(lang, "settings.confirm"),
+            p,
+            true,
+        )
+        .on_press(move |s: &mut State| {
+            s.pending_confirm = None;
+            on_confirm(s);
+        });
+        let cancel = common::text_button(format!("{key}-cancel"), &t(lang, "settings.cancel"), p, false)
+            .on_press(move |s: &mut State| {
+                if s.pending_confirm.as_deref() == Some(cancel_key.as_str()) {
+                    s.pending_confirm = None;
+                }
+            });
+        row()
+            .key(format!("{key}-prompt"))
+            .gap(4.0)
+            .center_y()
+            .child(confirm)
+            .child(cancel)
+    } else {
+        let arm_key = key.clone();
+        common::text_button(key, label, p, true)
+            .on_press(move |s: &mut State| s.pending_confirm = Some(arm_key.clone()))
+    }
 }
 
 fn goals_section(s: &State, p: Palette, lang: Lang) -> El {
@@ -474,6 +530,8 @@ fn goals_section(s: &State, p: Palette, lang: Lang) -> El {
                 ],
             );
             let target_c = goal.target.clone();
+            let remove_key = format!("goal-remove-{key}");
+            let armed = s.pending_confirm.as_deref() == Some(remove_key.as_str());
             children.push(
                 row()
                     .key(format!("goal-row-{key}"))
@@ -490,15 +548,14 @@ fn goals_section(s: &State, p: Palette, lang: Lang) -> El {
                             .grow(1.0)
                             .wrap(),
                     )
-                    .child(
-                        common::text_button(
-                            format!("goal-remove-{key}"),
-                            &t(lang, "settings.goals.remove"),
-                            p,
-                            true,
-                        )
-                        .on_press(move |s: &mut State| s.remove_goal(&target_c)),
-                    ),
+                    .child(destructive_button(
+                        remove_key,
+                        &t(lang, "settings.goals.remove"),
+                        p,
+                        lang,
+                        armed,
+                        move |s: &mut State| s.remove_goal(&target_c),
+                    )),
             );
         }
     }
@@ -644,6 +701,8 @@ fn categories_section(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
                 ],
             );
             let id_c = *id;
+            let remove_key = format!("rule-remove-{id}");
+            let armed = s.pending_confirm.as_deref() == Some(remove_key.as_str());
             rules_editor = rules_editor.child(
                 row()
                     .key(format!("rule-row-{id}"))
@@ -660,15 +719,14 @@ fn categories_section(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
                             .grow(1.0)
                             .wrap(),
                     )
-                    .child(
-                        common::text_button(
-                            format!("rule-remove-{id}"),
-                            &t(lang, "settings.rules.remove"),
-                            p,
-                            true,
-                        )
-                        .on_press(move |s: &mut State| s.remove_category_rule(id_c)),
-                    ),
+                    .child(destructive_button(
+                        remove_key,
+                        &t(lang, "settings.rules.remove"),
+                        p,
+                        lang,
+                        armed,
+                        move |s: &mut State| s.remove_category_rule(id_c),
+                    )),
             );
         }
     }
@@ -690,10 +748,13 @@ fn categories_section(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
         } else {
             c.name.clone()
         };
+        let swatch_color = s.category_custom_color(&c.name, dark);
+        let effective_hex = swatch_color.hex()[..7].to_string();
         let swatch = el()
+            .key(format!("cat-swatch-{id}"))
             .size(26.0, 26.0)
             .radius(8.0)
-            .fill(s.category_custom_color(&c.name, dark))
+            .fill(swatch_color)
             .shrink();
         let rename_key = format!("cat-rename-{id}");
         let color_key = format!("cat-color-{id}");
@@ -710,7 +771,7 @@ fn categories_section(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
             s,
             MapKind::Cat,
             &color_key,
-            &c.color,
+            &effective_hex,
             p,
             Some(104.0),
         )
@@ -740,12 +801,12 @@ fn categories_section(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
             )
             .child(rename_input)
             .child(
-                common::primary_button(format!("cat-rename-save-{id}"), "✓", p)
+                common::text_button(format!("cat-rename-save-{id}"), "✓", p, false)
                     .on_press(move |s: &mut State| save_cat_rename(s, id)),
             )
             .child(color_input)
             .child(
-                common::primary_button(format!("cat-color-save-{id}"), "✓", p)
+                common::text_button(format!("cat-color-save-{id}"), "✓", p, false)
                     .on_press(move |s: &mut State| save_cat_color(s, id)),
             )
             .child(el().grow(1.0))
@@ -761,13 +822,19 @@ fn categories_section(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
                 }),
             );
         if c.is_deletable == 1 {
-            top = top.child(
-                common::text_button(format!("cat-del-{id}"), &t(lang, "settings.categories.delete"), p, true)
-                    .on_press(move |s: &mut State| {
-                        s.mutate(Command::DeleteCategory(id));
-                        s.refresh();
-                    }),
-            );
+            let del_key = format!("cat-del-{id}");
+            let armed = s.pending_confirm.as_deref() == Some(del_key.as_str());
+            top = top.child(destructive_button(
+                del_key,
+                &t(lang, "settings.categories.delete"),
+                p,
+                lang,
+                armed,
+                move |s: &mut State| {
+                    s.mutate(Command::DeleteCategory(id));
+                    s.refresh();
+                },
+            ));
         }
 
         let mut cat_col = col()
@@ -893,18 +960,21 @@ fn categories_section(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
                                 .grow(1.0)
                                 .truncate(),
                         )
-                        .child(
-                            common::text_button(
-                                format!("cat-member-del-{id}-{kind}-{target}"),
+                        .child({
+                            let member_key = format!("cat-member-del-{id}-{kind}-{target}");
+                            let armed = s.pending_confirm.as_deref() == Some(member_key.as_str());
+                            destructive_button(
+                                member_key,
                                 "✕",
                                 p,
-                                true,
+                                lang,
+                                armed,
+                                move |s: &mut State| {
+                                    s.mutate(Command::DeleteMember(kind_del.clone(), target.clone()));
+                                    s.refresh();
+                                },
                             )
-                            .on_press(move |s: &mut State| {
-                                s.mutate(Command::DeleteMember(kind_del.clone(), target.clone()));
-                                s.refresh();
-                            }),
-                        ),
+                        }),
                 );
             }
 
@@ -1302,7 +1372,7 @@ fn lists_section(s: &State, p: Palette, lang: Lang) -> El {
         .on_press(|s: &mut State| s.archived_open = !s.archived_open)
         .child(
             text(format!(
-                "{}▾ {} ({})",
+                "{} {} ({})",
                 if s.archived_open { "▾" } else { "▸" },
                 t(lang, "settings.lists.archivedSection"),
                 archived.len()
@@ -1376,6 +1446,7 @@ fn data_section(s: &State, p: Palette, lang: Lang) -> El {
         .child(
             common::field(&s.backup_path, p, 34.0)
                 .key("data-backup-path")
+                .dir(Direction::Ltr)
                 .label(t(lang, "settings.data.backupPlaceholder"))
                 .placeholder(t(lang, "settings.data.backupPlaceholder"), p.ink_muted)
                 .on_edit(|s: &mut State| &mut s.backup_path)
@@ -1397,6 +1468,7 @@ fn data_section(s: &State, p: Palette, lang: Lang) -> El {
         .child(
             common::field(&s.export_path, p, 34.0)
                 .key("data-export-path")
+                .dir(Direction::Ltr)
                 .label(t(lang, "settings.data.exportPlaceholder"))
                 .placeholder(t(lang, "settings.data.exportPlaceholder"), p.ink_muted)
                 .on_edit(|s: &mut State| &mut s.export_path)
@@ -1406,6 +1478,7 @@ fn data_section(s: &State, p: Palette, lang: Lang) -> El {
         .child(
             common::field(&s.export_from, p, 34.0)
                 .key("data-export-from")
+                .dir(Direction::Ltr)
                 .label(t(lang, "settings.data.fromPlaceholder"))
                 .placeholder(t(lang, "settings.data.fromPlaceholder"), p.ink_muted)
                 .on_edit(|s: &mut State| &mut s.export_from)
@@ -1415,6 +1488,7 @@ fn data_section(s: &State, p: Palette, lang: Lang) -> El {
         .child(
             common::field(&s.export_to, p, 34.0)
                 .key("data-export-to")
+                .dir(Direction::Ltr)
                 .label(t(lang, "settings.data.toPlaceholder"))
                 .placeholder(t(lang, "settings.data.toPlaceholder"), p.ink_muted)
                 .on_edit(|s: &mut State| &mut s.export_to)
@@ -1443,6 +1517,7 @@ fn data_section(s: &State, p: Palette, lang: Lang) -> El {
         .child(
             common::field(&s.json_path, p, 34.0)
                 .key("data-json-path")
+                .dir(Direction::Ltr)
                 .label(t(lang, "settings.data.jsonPlaceholder"))
                 .placeholder(t(lang, "settings.data.jsonPlaceholder"), p.ink_muted)
                 .on_edit(|s: &mut State| &mut s.json_path)
@@ -1475,6 +1550,7 @@ fn data_section(s: &State, p: Palette, lang: Lang) -> El {
         .child(
             common::field(&s.restore_path, p, 34.0)
                 .key("data-restore-path")
+                .dir(Direction::Ltr)
                 .label(t(lang, "settings.data.restorePlaceholder"))
                 .placeholder(t(lang, "settings.data.restorePlaceholder"), p.ink_muted)
                 .on_edit(|s: &mut State| &mut s.restore_path)
@@ -1540,10 +1616,14 @@ fn data_section(s: &State, p: Palette, lang: Lang) -> El {
             .on_press(move |s: &mut State| s.set_retention(months)),
         );
     }
-    retention_row = retention_row.child(
-        common::text_button("retention-prune", &t(lang, "settings.data.prune"), p, true)
-            .on_press(|s: &mut State| s.prune_logs()),
-    );
+    retention_row = retention_row.child(destructive_button(
+        "retention-prune".to_string(),
+        &t(lang, "settings.data.prune"),
+        p,
+        lang,
+        s.pending_confirm.as_deref() == Some("retention-prune"),
+        |s: &mut State| s.prune_logs(),
+    ));
     children.push(retention_row);
 
     if let Some(detail) = &s.snapshot.maintenance_error {
@@ -1778,6 +1858,42 @@ pub fn page(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
         )
     };
 
+    let mut tabs = row()
+        .key("settings-tabs")
+        .w_full()
+        .max_w(1060.0)
+        .self_center()
+        .flex_wrap()
+        .gap(6.0)
+        .center_y();
+    for (tab, id) in [
+        (SettingsTab::General, "general"),
+        (SettingsTab::Data, "data"),
+        (SettingsTab::Goals, "goals"),
+        (SettingsTab::Categories, "categories"),
+        (SettingsTab::Lists, "lists"),
+    ] {
+        tabs = tabs.child(
+            common::pill(
+                format!("settings-tab-{id}"),
+                &t(lang, &format!("settings.section.{id}")),
+                s.settings_tab == tab,
+                p,
+            )
+            .on_press(move |s: &mut State| {
+                s.settings_tab = tab;
+                s.pending_confirm = None;
+            }),
+        );
+    }
+
+    let active = match s.settings_tab {
+        SettingsTab::General => general_panel,
+        SettingsTab::Data => data_section(s, p, lang),
+        SettingsTab::Goals => goals_section(s, p, lang),
+        SettingsTab::Categories => categories_section(s, p, lang, dark),
+        SettingsTab::Lists => lists_section(s, p, lang),
+    };
     let body = col()
         .key("settings-body")
         .w_full()
@@ -1788,11 +1904,7 @@ pub fn page(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
         .scroll(ScrollSpec { stick_bottom: false })
         .gap(16.0)
         .padding(4.0)
-        .child(general_panel)
-        .child(data_section(s, p, lang))
-        .child(goals_section(s, p, lang))
-        .child(categories_section(s, p, lang, dark))
-        .child(lists_section(s, p, lang));
+        .child(active);
 
     col()
         .key("settings-page")
@@ -1800,5 +1912,6 @@ pub fn page(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
         .grow(1.0)
         .min_h(0.0)
         .gap(10.0)
+        .child(tabs)
         .child(body)
 }

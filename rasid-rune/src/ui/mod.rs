@@ -61,7 +61,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 
     let mut alerts = s.active_warnings(lang);
     alerts.extend(s.active_banners(lang));
-    if !alerts.is_empty() {
+    if !alerts.is_empty() && s.view != View::Settings {
         main = main.child(banner_row(&alerts, p, lang));
     }
     main = main.child(body);

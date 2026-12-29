@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 
-use rune::{Cursor, El, ScrollSpec, col, el, row, text};
+use rune::{Cursor, Direction, El, ScrollSpec, col, el, row, text};
 
 use super::common;
-use crate::i18n::{category_label, t, t_count, Lang};
+use crate::i18n::{category_label, num, t, t_count, Lang};
 use crate::logic::episodes::parse_episode;
 use crate::logic::format::format_duration_lang;
 use crate::theme::Palette;
@@ -120,6 +120,16 @@ pub fn page(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
         flat_bars(s, p, lang, dark)
     };
 
+    let scrollable = s.group == GroupBy::Series || s.snapshot.report.len() > 10;
+    let mut body = col()
+        .key("analysis-body")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(14.0);
+    if scrollable {
+        body = body.scroll(ScrollSpec { stick_bottom: false }).gap(10.0);
+    }
     common::panel(p)
         .key("analysis-card")
         .grow(1.0)
@@ -127,16 +137,7 @@ pub fn page(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
         .padding(20.0)
         .gap(16.0)
         .child(head)
-        .child(
-            col()
-                .key("analysis-body")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec { stick_bottom: false })
-                .gap(10.0)
-                .child(content),
-        )
+        .child(body.child(content))
 }
 
 fn flat_bars(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
@@ -144,7 +145,35 @@ fn flat_bars(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
         return empty_state(&t(lang, "analysis.empty.data"), p);
     }
     let total: i64 = s.snapshot.report.iter().map(|(_, secs)| *secs).sum();
-    let mut list = col().key("analysis-flat").w_full().gap(16.0).padding(6.0);
+    let summary = row()
+        .key("analysis-summary")
+        .w_full()
+        .center_y()
+        .gap(12.0)
+        .padding(12.0)
+        .radius(12.0)
+        .fill(p.surface_soft.alpha(0.4))
+        .border(1.0, p.border)
+        .child(
+            text(t(lang, "analysis.total"))
+                .key("analysis-total")
+                .font(common::style(13.0, 700.0))
+                .color(p.ink_muted)
+                .grow(1.0),
+        )
+        .child(
+            text(format_duration_lang(lang, Some(total.max(0))))
+                .font(common::style(22.0, 900.0))
+                .color(p.ink),
+        );
+    let mut list = col()
+        .key("analysis-flat")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .justify_between()
+        .gap(14.0)
+        .padding(6.0);
     for (key, secs) in &s.snapshot.report {
         let secs = (*secs).max(0);
         let label = if s.group == GroupBy::Category {
@@ -169,15 +198,17 @@ fn flat_bars(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
         };
         let bar = el()
             .w_frac(frac)
-            .h(12.0)
+            .h(14.0)
             .radius(999.0)
             .fill(color);
-        let row = row()
+        let item = row()
             .key(format!("report-row-{key}"))
             .w_full()
             .center_y()
             .gap(14.0)
-            .py(2.0)
+            .padding(10.0)
+            .radius(10.0)
+            .fill(p.surface_soft.alpha(0.25))
             .child(
                 text(label)
                     .font(common::style(14.0, 700.0))
@@ -189,25 +220,39 @@ fn flat_bars(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
             .child(
                 el()
                     .grow(1.0)
-                    .h(12.0)
+                    .h(14.0)
                     .radius(999.0)
                     .fill(p.surface_soft)
                     .child(bar),
             )
             .child(
-                text(format!(
-                    "{} · {}%",
-                    format_duration_lang(lang, Some(secs)),
-                    pct
-                ))
-                .font(common::style(13.0, 600.0))
-                .color(p.ink_muted)
-                .w(160.0)
-                .shrink(),
+                row()
+                    .w(160.0)
+                    .shrink()
+                    .center_y()
+                    .gap(8.0)
+                    .child(
+                        text(format_duration_lang(lang, Some(secs)))
+                            .font(common::style(13.0, 600.0))
+                            .color(p.ink_muted),
+                    )
+                    .child(
+                        text(format!("{}%", num(lang, pct)))
+                            .key(format!("report-value-{key}"))
+                            .dir(Direction::Ltr)
+                            .font(common::style(12.5, 700.0))
+                            .color(p.ink_muted),
+                    ),
             );
-        list = list.child(row);
+        list = list.child(item);
     }
-    list
+    col()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(14.0)
+        .child(summary)
+        .child(list)
 }
 
 fn empty_state(msg: &str, p: Palette) -> El {

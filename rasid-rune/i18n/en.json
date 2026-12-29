@@ -344,5 +344,10 @@
   "settings.data.exportJson": "Export JSON",
   "settings.data.importJson": "Import JSON",
   "settings.data.jsonPlaceholder": "/path/rasid-backup.json",
-  "settings.data.jsonHint": "JSON uses the same date range above; import adds missing logs and review notes without deleting current data."
+  "settings.data.jsonHint": "JSON uses the same date range above; import adds missing logs and review notes without deleting current data.",
+  "settings.confirm": "Confirm",
+  "settings.cancel": "Cancel",
+  "analysis.total": "Total time",
+  "insights.heat.less": "Less",
+  "insights.heat.more": "More"
 }

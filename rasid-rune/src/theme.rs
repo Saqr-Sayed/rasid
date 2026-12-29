@@ -53,12 +53,12 @@ pub fn palette(dark: bool) -> Palette {
             track: Color::srgb(0xeee0da),
             ink: Color::srgb(0x1f1a24),
             ink_muted: Color::srgb(0x6f6472),
-            accent: Color::srgb(0xe5486c),
+            accent: Color::srgb(0xc42b50),
             accent_ink: Color::srgb(0xffffff),
-            accent_2: Color::srgb(0xd98b4e),
-            positive: Color::srgb(0x2e9e7e),
-            info: Color::srgb(0x6278c9),
-            danger: Color::srgb(0xdc2626),
+            accent_2: Color::srgb(0x9a5a1f),
+            positive: Color::srgb(0x197058),
+            info: Color::srgb(0x4a63bd),
+            danger: Color::srgb(0xb91c1c),
             danger_soft: Color::srgb(0xfef2f2),
             shadow: Color::srgb(0x3a1a24).alpha(0.10),
         }
@@ -204,6 +204,27 @@ mod tests {
         assert_eq!(palette_for("light", true).bg, palette(false).bg);
         assert_eq!(palette_for("system", true).bg, palette(true).bg);
         assert_eq!(palette_for("system", false).bg, palette(false).bg);
+    }
+
+    #[test]
+    fn dark_and_light_palettes_meet_wcag_text_contrast() {
+        for (name, p) in [("dark", palette(true)), ("light", palette(false))] {
+            for bg in [p.bg, p.surface, p.surface_soft] {
+                for (label, fg) in [
+                    ("ink", p.ink),
+                    ("muted", p.ink_muted),
+                    ("accent", p.accent),
+                    ("positive", p.positive),
+                    ("info", p.info),
+                    ("danger", p.danger),
+                    ("accent_2", p.accent_2),
+                ] {
+                    assert!(contrast(fg, bg) >= 4.5, "{name} {label} on bg: {}", contrast(fg, bg));
+                }
+            }
+            assert!(contrast(p.accent_ink, p.accent) >= 4.5, "{name} accent_ink on accent");
+            assert!(contrast(p.danger, p.danger_soft) >= 4.5, "{name} danger on danger_soft");
+        }
     }
 
     #[test]

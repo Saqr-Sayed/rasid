@@ -107,19 +107,9 @@ pub fn tf(lang: Lang, key: &str, args: &[(&str, &str)]) -> String {
     s
 }
 
-/// Localized integer digits: Arabic-Indic digits for Arabic, Latin otherwise.
-pub fn num(lang: Lang, n: i64) -> String {
-    let raw = n.to_string();
-    if lang == Lang::Ar {
-        raw.chars()
-            .map(|c| match c {
-                '0'..='9' => char::from_u32('٠' as u32 + (c as u32 - '0' as u32)).unwrap(),
-                other => other,
-            })
-            .collect()
-    } else {
-        raw
-    }
+/// Display integer digits: Western digits in every locale.
+pub fn num(_lang: Lang, n: i64) -> String {
+    n.to_string()
 }
 
 /// CLDR plural category for Arabic and English.
@@ -191,11 +181,11 @@ mod tests {
     }
 
     #[test]
-    fn arabic_digits_and_cldr_plurals() {
+    fn western_digits_and_cldr_plurals() {
         assert_eq!(num(Lang::En, 1234), "1234");
-        assert_eq!(num(Lang::Ar, 0), "٠");
-        assert_eq!(num(Lang::Ar, 1234), "١٢٣٤");
-        assert_eq!(num(Lang::Ar, -5), "-٥");
+        assert_eq!(num(Lang::Ar, 0), "0");
+        assert_eq!(num(Lang::Ar, 1234), "1234");
+        assert_eq!(num(Lang::Ar, -5), "-5");
         for (n, form) in [
             (0, "zero"),
             (1, "one"),
@@ -215,17 +205,17 @@ mod tests {
         assert_eq!(plural_form(Lang::En, 2), "other");
         assert_eq!(t_count(Lang::Ar, "insights.days", 1), "يوم واحد");
         assert_eq!(t_count(Lang::Ar, "insights.days", 2), "يومان");
-        assert_eq!(t_count(Lang::Ar, "insights.days", 3), "٣ أيام");
-        assert_eq!(t_count(Lang::Ar, "insights.days", 11), "١١ يوماً");
+        assert_eq!(t_count(Lang::Ar, "insights.days", 3), "3 أيام");
+        assert_eq!(t_count(Lang::Ar, "insights.days", 11), "11 يوماً");
         assert_eq!(t_count(Lang::En, "timeline.eventCount", 1), "1 event");
         assert_eq!(t_count(Lang::En, "timeline.eventCount", 2), "2 events");
         assert_eq!(
             tf_count(Lang::Ar, "insights.limitDaily", 45, &[("minutes", &num(Lang::Ar, 45))]),
-            "الحد اليومي: ٤٥ دقيقة"
+            "الحد اليومي: 45 دقيقة"
         );
         assert_eq!(
             tf_count(Lang::Ar, "insights.limitDaily", 3, &[("minutes", &num(Lang::Ar, 3))]),
-            "الحد اليومي: ٣ دقائق"
+            "الحد اليومي: 3 دقائق"
         );
     }
 

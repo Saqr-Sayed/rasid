@@ -344,5 +344,10 @@
   "settings.data.exportJson": "تصدير JSON",
   "settings.data.importJson": "استيراد JSON",
   "settings.data.jsonPlaceholder": "/path/rasid-backup.json",
-  "settings.data.jsonHint": "يستخدم JSON نفس نطاق التاريخ أعلاه؛ والاستيراد يضيف السجلات والملاحظات غير الموجودة دون حذف البيانات الحالية."
+  "settings.data.jsonHint": "يستخدم JSON نفس نطاق التاريخ أعلاه؛ والاستيراد يضيف السجلات والملاحظات غير الموجودة دون حذف البيانات الحالية.",
+  "settings.confirm": "تأكيد",
+  "settings.cancel": "إلغاء",
+  "analysis.total": "إجمالي الوقت",
+  "insights.heat.less": "أقل",
+  "insights.heat.more": "أكثر"
 }

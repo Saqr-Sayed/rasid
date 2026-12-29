@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
-use rune::{Color, Cursor, El, GrowthSpec, ScrollSpec, col, el, row, text};
+use rune::{Color, Cursor, Direction, El, GrowthSpec, ScrollSpec, col, el, row, text};
 
 use super::common;
 use crate::data::TimelineRow;
@@ -40,7 +40,7 @@ fn row_el(
         .px(10.0)
         .gap(6.0)
         .radius(10.0)
-        .fill(if expanded { p.surface_soft } else { Color::TRANSPARENT })
+        .fill(if expanded { p.surface_soft } else { p.surface_soft.alpha(0.28) })
         .hover_fill(p.surface_soft)
         .cursor(Cursor::Pointer)
         .on_press(move |s: &mut State| {
@@ -231,7 +231,13 @@ pub fn page(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
         .child(head);
 
     if !s.snapshot.ribbon.is_empty() {
-        let mut ribbon = row().key("tl-ribbon").w_full().h(12.0).gap(3.0);
+        let mut ribbon = row()
+            .key("tl-ribbon")
+            .w_full()
+            .h(12.0)
+            .gap(3.0)
+            .role("img")
+            .label(t(lang, "timeline.ribbonLabel"));
         for (cat, secs) in &s.snapshot.ribbon {
             let color = s.category_custom_color(cat, dark);
             ribbon = ribbon.child(
@@ -242,7 +248,20 @@ pub fn page(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
                     .fill(color),
             );
         }
-        card = card.child(ribbon);
+        let mut axis = row()
+            .key("timeline-axis")
+            .w_full()
+            .dir(Direction::Ltr)
+            .justify_between();
+        for label in ["00:00", "06:00", "12:00", "18:00", "24:00"] {
+            axis = axis.child(
+                text(label.to_string())
+                    .key(format!("tl-axis-{label}"))
+                    .font(common::style(10.0, 600.0))
+                    .color(p.ink_muted),
+            );
+        }
+        card = card.child(col().w_full().gap(4.0).child(ribbon).child(axis));
     }
 
     let mut search_row = row().w_full().gap(8.0).center_y().child(

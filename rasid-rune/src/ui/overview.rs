@@ -216,6 +216,7 @@ pub fn page(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
         .grow(1.0)
         .min_w(0.0)
         .min_h(0.0)
+        .scroll(ScrollSpec { stick_bottom: false })
         .gap(16.0)
         .child(top_card)
         .child(breakdown);
@@ -365,7 +366,6 @@ fn gauge_card(
         .key("ov-legend")
         .grow(1.0)
         .min_w(0.0)
-        .max_w(560.0)
         .gap(10.0);
     for (idx, (label, secs, color)) in slices.iter().enumerate() {
         let pct = if total > 0 {
@@ -459,23 +459,14 @@ fn gauge_card(
     common::panel(p)
         .key("overview-gauge")
         .w_full()
-        .grow(1.0)
+        .shrink()
         .min_w(0.0)
-        .min_h(0.0)
         .padding(24.0)
         .gap(18.0)
         .child(
-            row()
-                .w_full()
-                .center_y()
-                .gap(8.0)
-                .child(
-                    text(t(lang, "overview.breakdown"))
-                        .font(common::style(13.5, 800.0))
-                        .color(p.ink),
-                )
-                .child(el().grow(1.0))
-                .child(el().size(8.0, 8.0).radius(4.0).fill(p.positive)),
+            text(t(lang, "overview.breakdown"))
+                .font(common::style(15.0, 800.0))
+                .color(p.ink),
         )
         .child(center)
 }
