@@ -1,20 +1,30 @@
 const MEDIA_APPS: &[&str] = &["mpv", "vlc", "totem", "celluloid", "ffplay", "smplayer", "io.mpv.Mpv",
-    "showtime", "org.gnome.Showtime"];
+    "showtime", "org.gnome.Showtime", "com.apple.music", "com.apple.quicktimeplayerx",
+    "com.colliderli.iina", "org.videolan.vlc", "com.spotify.client", "quicktime player",
+    "iina", "music"];
 const VIDEO_EXTS: &[&str] = &[".mp4", ".mkv", ".avi", ".mov", ".webm", ".m4v", ".flv"];
 const VIDEO_PLAYERS: &[&str] = &["mpv", "vlc", "celluloid", "totem", "smplayer", "io.mpv.mpv",
-    "showtime", "org.gnome.Showtime"];
+    "showtime", "org.gnome.Showtime", "iina", "quicktime player", "com.colliderli.iina",
+    "com.apple.quicktimeplayerx", "com.apple.tv", "org.videolan.vlc"];
 const AUDIO_PLAYERS: &[&str] = &["spotify", "rhythmbox", "audacious",
-    "lollypop", "strawberry", "cmus", "ncspot"];
+    "lollypop", "strawberry", "cmus", "ncspot", "music", "com.apple.music",
+    "com.spotify.client"];
 const AUDIO_EXTS: &[&str] = &[".mp3", ".flac", ".ogg", ".m4a", ".opus", ".wav", ".aac"];
 const AUDIO_SUFFIXES: &[&str] = &[" - spotify", " - lollypop", " - strawberry",
-    " - cmus", " - audacious", " - ncspot", " - rhythmbox"];
-const BROWSERS: &[&str] = &["firefox", "chrome", "chromium", "brave", "edge", "tor", "mozilla"];
-const READERS: &[&str] = &["evince", "okular", "foliate", "xreader", "zathura", "calibre"];
+    " - cmus", " - audacious", " - ncspot", " - rhythmbox", " - Music"];
+const BROWSERS: &[&str] = &["firefox", "chrome", "chromium", "brave", "edge", "tor", "mozilla",
+    "safari", "arc", "com.apple.safari", "com.google.chrome", "com.microsoft.edgemac",
+    "company.thebrowser.browser"];
+const READERS: &[&str] = &["evince", "okular", "foliate", "xreader", "zathura", "calibre",
+    "preview", "com.apple.preview"];
 const DOC_EXTS: &[&str] = &[".pdf", ".epub", ".djvu", ".mobi", ".azw3", ".txt", ".md"];
 const GAME_APPS: &[&str] = &["steam", "lutris", "heroic", "wine", "games"];
 const PROD_APPS: &[&str] = &["ptyxis", "gnome-terminal", "windowsterminal", "konsole", "alacritty", "kitty",
     "code", "codium", "cursor", "gedit", "gnome-text-editor", "emacs", "vim", "neovim",
-    "libreoffice", "onlyoffice", "jetbrains", "idea", "obsidian"];
+    "libreoffice", "onlyoffice", "jetbrains", "idea", "obsidian", "terminal",
+    "com.apple.terminal", "iterm2", "com.googlecode.iterm2", "warp", "dev.warp.warp-stable",
+    "xcode", "com.apple.dt.xcode", "textedit", "com.apple.textedit", "visual studio code",
+    "com.microsoft.vscode"];
 const MEDIA_SITES: &[&str] = &["youtube", "netflix", "shahid", "twitch", "tiktok", "vimeo",
     "youtu"];
 
@@ -45,6 +55,21 @@ const BUILTIN_NAMES: &[(&str, &str)] = &[
     ("org.gnome.Evince.desktop", "قارئ المستندات"),
     ("okular.desktop", "قارئ المستندات"),
     ("org.gnome.Totem.desktop", "مشغل الفيديو"),
+    ("com.apple.finder", "الملفات"),
+    ("finder", "الملفات"),
+    ("com.apple.safari", "سفاري"),
+    ("safari", "سفاري"),
+    ("com.google.chrome", "كروم"),
+    ("com.microsoft.edgemac", "إيدج"),
+    ("com.apple.terminal", "الطرفية"),
+    ("iterm2", "الطرفية"),
+    ("com.apple.music", "الموسيقى"),
+    ("com.apple.quicktimeplayerx", "مشغل الفيديو"),
+    ("com.colliderli.iina", "مشغل الفيديو"),
+    ("com.apple.preview", "قارئ المستندات"),
+    ("com.apple.textedit", "المحرر النصي"),
+    ("com.apple.dt.xcode", "محرر الأكواد"),
+    ("com.microsoft.vscode", "محرر الأكواد"),
 ];
 
 /// كل ما يمكن اشتقاقه من (تطبيق، عنوان) لحظة التسجيل.
@@ -93,7 +118,7 @@ fn is_app(app: &str, list: &[&str]) -> bool {
     list.iter().any(|x| a.contains(x))
 }
 
-const FILE_MANAGERS: &[&str] = &["nautilus", "nemo", "thunar", "dolphin", "explorer"];
+const FILE_MANAGERS: &[&str] = &["nautilus", "nemo", "thunar", "dolphin", "explorer", "finder", "com.apple.finder"];
 
 /// مدير ملفات؟ الأسماء المجردة فقط — الاحتواء is_app يغطي المعرفات الكاملة
 /// ("nautilus" ⊂ "org.gnome.nautilus.desktop").
@@ -102,13 +127,13 @@ pub fn is_file_manager(app: &str) -> bool { is_app(app, FILE_MANAGERS) }
 /// عناوين عامة معروفة لا تمثل محتوى — أسماء نافذة افتراضية لمشغلات لا تعرض
 /// اسم الملف. "foliate" حزام أمان زائد (مغطاة بقاعدة الاسم الصغير)؛
 /// "video player" ضروري — short_name(Showtime) = "showtime" ≠ "video player".
-const GENERIC_TITLES: &[&str] = &["video player", "foliate"];
+const GENERIC_TITLES: &[&str] = &["video player", "foliate", "quicktime player", "iina", "music"];
 
 /// اتحاد لواحق فرعي الصوت والفيديو في enrich — للقص اليدوي في
 /// is_generic_title بلا استدعاء clean_title (انظر الملاحظة أدناه).
 const PLAYER_SUFFIXES: &[&str] = &[" - mpv", " - VLC media player", " - Celluloid", " - Totem",
     " - spotify", " - lollypop", " - strawberry", " - cmus", " - audacious", " - ncspot",
-    " - rhythmbox"];
+    " - rhythmbox", " - QuickTime Player", " - IINA", " - Music", " - VLC"];
 
 /// عنوان عام لا يمثل محتوى؟: فارغ بعد قص لاحقة المشغل، أو يساوي الاسم الصغير
 /// للتطبيق (آخر مقطع بعد النقطة بعد قص .desktop — غير حساس لحالة الأحرف)،
@@ -181,7 +206,7 @@ pub fn is_browser_app(app: &str) -> bool { is_app(app, BROWSERS) }
 const JUNK_SITES: &[&str] = &[
     "new tab", "new page", "home", "plank", "problem loading page",
     "mozilla firefox", "google chrome", "chromium", "brave", "microsoft edge", "tor",
-    "calculator",
+    "calculator", "safari", "arc",
 ];
 
 pub fn is_junk_site(site: &str) -> bool {
@@ -199,7 +224,7 @@ fn windows_browser_suffix(title: &str) -> Option<String> {
     const SUFFIXES: &[&str] = &[
         " - Google Chrome", " - Microsoft Edge", " - Mozilla Firefox",
         " - Brave Browser", " - Chromium", " - Firefox", " - Chrome",
-        " - Edge", " - Brave",
+        " - Edge", " - Brave", " - Safari Technology Preview", " - Safari", " - Arc",
     ];
     let lower = title.to_lowercase();
     SUFFIXES.iter()
@@ -294,7 +319,7 @@ pub fn enrich(app_name: &str, window_title: &str) -> Enriched {
     // مشغلات فيديو: لاحقة المشغل تُحذف ثم كشف الحلقة — بعنوان غير عام فقط؛
     // حجب الحارس يسقط إلى خريطة التطبيقات أدناه (media_kind="")
     if is_app(app_name, VIDEO_PLAYERS) && !is_generic_title(app_name, window_title) {
-        let title = strip_suffix(window_title, &[" - mpv", " - VLC media player", " - Celluloid", " - Totem"]);
+        let title = strip_suffix(window_title, &[" - mpv", " - VLC media player", " - Celluloid", " - Totem", " - QuickTime Player", " - IINA", " - VLC"]);
         let (series, episode, weak) = parse_episode(&title);
         let category = "media";
         return Enriched { event_type: "media", category, media_kind: "watching",
@@ -593,5 +618,50 @@ mod tests {
         assert_eq!(e.site, "YouTube");
         assert_eq!(e.title_cleaned(), "My Video");
         assert_eq!(e.category, "media");
+    }
+
+    #[test]
+    fn macos_builtin_names_and_file_manager() {
+        assert_eq!(builtin_name("com.apple.finder").as_deref(), Some("الملفات"));
+        assert_eq!(builtin_name("com.apple.safari").as_deref(), Some("سفاري"));
+        assert_eq!(builtin_name("com.apple.terminal").as_deref(), Some("الطرفية"));
+        assert_eq!(builtin_name("com.apple.music").as_deref(), Some("الموسيقى"));
+        assert_eq!(builtin_name("com.apple.quicktimeplayerx").as_deref(), Some("مشغل الفيديو"));
+        assert_eq!(builtin_name("com.apple.preview").as_deref(), Some("قارئ المستندات"));
+        assert!(is_file_manager("com.apple.finder"));
+    }
+
+    #[test]
+    fn macos_media_apps() {
+        assert!(is_media_app("com.apple.quicktimeplayerx"));
+        assert!(is_media_app("com.colliderli.iina"));
+        assert!(is_media_app("com.apple.music"));
+        assert!(is_media_app("com.spotify.client"));
+    }
+
+    #[test]
+    fn macos_browser_titles() {
+        let e = enrich("com.apple.Safari", "My Video - YouTube - Safari");
+        assert_eq!(e.category, "media");
+        assert_eq!(e.site, "YouTube");
+
+        let e = enrich("com.google.Chrome", "GitHub - Google Chrome");
+        assert_eq!(e.site, "GitHub");
+        assert_eq!(e.event_type, "app");
+        assert_eq!(e.category, "browsing");
+
+        let e = enrich("com.apple.Safari", "New Tab - Safari");
+        assert_eq!(e.site, "");
+    }
+
+    #[test]
+    fn macos_categories() {
+        assert_eq!(enrich("com.apple.Music", "Song - Music").event_type, "media");
+        assert_eq!(enrich("com.apple.Music", "Song - Music").category, "listening");
+        assert_eq!(enrich("com.apple.quicktimeplayerx", "Movie.mkv").category, "media");
+        assert_eq!(enrich("com.apple.quicktimeplayerx", "Movie.mkv").media_kind, "watching");
+        assert_eq!(enrich("com.apple.Terminal", "zsh").category, "productivity");
+        assert_eq!(enrich("com.apple.dt.Xcode", "MyApp — main.swift").category, "productivity");
+        assert_eq!(enrich("com.apple.Preview", "Book.pdf").category, "reading");
     }
 }
