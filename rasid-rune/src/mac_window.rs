@@ -80,7 +80,12 @@ unsafe fn copy_cf_string(value: CFTypeRef) -> String {
         return String::new();
     }
     let mut buf = vec![0u8; max_size as usize + 1];
-    if CFStringGetCString(value, buf.as_mut_ptr().cast::<c_char>(), buf.len() as isize, UTF8) == 0
+    if CFStringGetCString(
+        value,
+        buf.as_mut_ptr().cast::<c_char>(),
+        buf.len() as isize,
+        UTF8,
+    ) == 0
     {
         return String::new();
     }

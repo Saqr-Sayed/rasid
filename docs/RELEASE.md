@@ -115,7 +115,7 @@ rune bundle -p rasid-rune --bin rasid-rune --name راصد --id com.saqr.rasid \
 ```
 
 Output: `target/bundle/راصد.app` (or `.app.zip`/`.dmg` with `--format`).
-Suggested release asset: `rasid-<tag>-macos-universal.zip` or `.dmg`.
+Suggested release asset: `rasid-<tag>-macos-<arch>.zip` or `.dmg` for the architecture you build on.
 For public distribution, replace `--sign-identity -` with a Developer ID
 Application certificate and notarize with `--notarize` (requires an Apple
 Developer account; outside the local build scope).
