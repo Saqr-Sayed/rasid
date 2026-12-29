@@ -1,15 +1,21 @@
-mod dbus_api; mod gnome; mod logind; mod mpris; mod summary; mod systemd;
+#[cfg(unix)] mod dbus_api;
+#[cfg(unix)] mod gnome;
+#[cfg(unix)] mod logind;
+#[cfg(unix)] mod mpris;
+#[cfg(unix)] mod summary;
+#[cfg(unix)] mod systemd;
 
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
+#[cfg(unix)] use std::path::PathBuf;
+#[cfg(unix)] use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(unix)] use std::sync::Arc;
+#[cfg(unix)] use std::time::Duration;
 
-use rasid_core::db::Db;
-use rasid_core::tracker::{run_tracker_loop, unix_now, SysEvents, WindowSource};
-use rasid_core::watcher::spawn_file_watcher;
-use gnome::GnomeBackend;
+#[cfg(unix)] use rasid_core::db::Db;
+#[cfg(unix)] use rasid_core::tracker::{run_tracker_loop, unix_now, SysEvents, WindowSource};
+#[cfg(unix)] use rasid_core::watcher::spawn_file_watcher;
+#[cfg(unix)] use gnome::GnomeBackend;
 
+#[cfg(unix)]
 fn pick_backend() -> Option<impl WindowSource> {
     if let Some(g) = GnomeBackend::new() {
         println!("GNOME Shell extension backend active");
@@ -20,6 +26,7 @@ fn pick_backend() -> Option<impl WindowSource> {
 
 /// The daemon starts at login before gnome-shell finishes loading extensions,
 /// so retry until the Rasid extension owns its bus name.
+#[cfg(unix)]
 fn wait_for_backend() -> impl WindowSource {
     let mut attempt = 0u32;
     loop {
@@ -35,6 +42,7 @@ fn wait_for_backend() -> impl WindowSource {
 }
 
 /// System boot time in unix seconds, from /proc/stat. 0 on any failure.
+#[cfg(unix)]
 fn boot_time() -> i64 {
     let Ok(stat) = std::fs::read_to_string("/proc/stat") else { return 0 };
     for line in stat.lines() {
@@ -47,6 +55,7 @@ fn boot_time() -> i64 {
 
 /// مراقبة مجلدات XDG للمستخدم (Desktop/Documents/Downloads/Pictures/Videos/Music)
 /// عبر المراقب المشترك في rasid-core (يستخدمه أيضاً مسار ويندوز داخل التطبيق).
+#[cfg(unix)]
 fn watch_files(db: Arc<Db>) {
     let home = dirs::home_dir().unwrap_or_default();
     let dirs: Vec<PathBuf> = ["Desktop", "Documents", "Downloads", "Pictures", "Videos", "Music"]
@@ -57,6 +66,7 @@ fn watch_files(db: Arc<Db>) {
     spawn_file_watcher(db, dirs);
 }
 
+#[cfg(unix)]
 #[tokio::main]
 async fn main() {
     println!("Rasid daemon starting...");
@@ -114,4 +124,10 @@ async fn main() {
         }
         _ = std::future::pending::<()>() => {}
     }
+}
+
+#[cfg(not(unix))]
+fn main() {
+    eprintln!("rasid-daemon is only supported on Linux");
+    std::process::exit(1);
 }
