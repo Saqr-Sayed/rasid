@@ -148,11 +148,12 @@ pub fn check_summary(db: &Db, now: DateTime<Local>, lang: &str) -> Option<(Strin
     let last_sent = db.get_setting("summary_last_sent").unwrap_or_default();
     let period = schedule_due(&frequency, now, &last_sent)?;
     let (from, to) = summary_range(period, now);
+    let now_ts = now.timestamp();
     let data = SummaryData {
         period,
-        total_secs: db.activity_total(from, to),
-        top_app: db.get_report(from, to, "app").into_iter().next().map(|(name, _)| name),
-        top_category: db.get_report(from, to, "category").into_iter().next().map(|(name, _)| name),
+        total_secs: db.activity_total_at(from, to, now_ts),
+        top_app: db.get_report_at(from, to, "app", now_ts).into_iter().next().map(|(name, _)| name),
+        top_category: db.get_report_at(from, to, "category", now_ts).into_iter().next().map(|(name, _)| name),
     };
     let result = format_summary(&data, lang);
     db.set_setting("summary_last_sent", &now.format("%Y-%m-%d").to_string());

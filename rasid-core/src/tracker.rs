@@ -22,6 +22,16 @@ pub trait WindowSource: Send {
     }
 }
 
+/// Flushes an open away interval up to `at` and clears it (sleep/logout/gap).
+pub fn flush_away_event(db: &Db, away_start: &mut Option<i64>, at: i64) {
+    if let Some(start) = away_start.take() {
+        let end = at.max(start);
+        if end > start {
+            db.insert_system_event("away", "", start, Some(end));
+        }
+    }
+}
+
 pub fn unix_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -104,6 +114,7 @@ pub fn run_tracker_loop<F>(
             match ev.kind {
                 "sleep" => {
                     let at = if gap { last_poll } else { ev.at };
+                    flush_away_event(&db, &mut away_start, at);
                     close_log_at(&mut current_log_id, at);
                     prev_app.clear();
                     prev_title.clear();
@@ -118,6 +129,7 @@ pub fn run_tracker_loop<F>(
                     db.insert_system_event("wake", "", ev.at, Some(ev.at));
                 }
                 "power_off" | "logout" => {
+                    flush_away_event(&db, &mut away_start, ev.at);
                     close_log_at(&mut current_log_id, ev.at);
                     prev_app.clear();
                     prev_title.clear();
@@ -132,6 +144,7 @@ pub fn run_tracker_loop<F>(
         // logind signal missed (loop was frozen through a suspend): close at
         // the last known poll, log a closed sleep event covering the gap.
         if gap && !handled_sleep {
+            flush_away_event(&db, &mut away_start, last_poll);
             close_log_at(&mut current_log_id, last_poll);
             prev_app.clear();
             prev_title.clear();
@@ -371,6 +384,24 @@ mod tests {
         let rows = db.get_timeline(0, i64::MAX);
         assert_eq!(rows.len(), 1, "نافذة تطبيقنا تُسجل كأي تطبيق");
         assert!(rows[0].app_name.contains("rasid"), "التطبيق نفسه يُسجل");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn flush_away_closes_event_at_sleep_time() {
+        let path = std::env::temp_dir().join(format!("rasid-tracker-away-flush-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let db = Db::open(&path);
+        let mut away = Some(1000);
+        flush_away_event(&db, &mut away, 1300);
+        assert!(away.is_none());
+        let rows = db.get_timeline(0, 10_000);
+        let away_row = rows.iter().find(|r| r.detail == "away").expect("away event");
+        assert_eq!((away_row.start_time, away_row.duration), (1000, Some(300)));
+        let mut same = Some(2000);
+        flush_away_event(&db, &mut same, 2000);
+        assert!(same.is_none());
+        assert_eq!(db.get_timeline(0, 10_000).iter().filter(|r| r.detail == "away").count(), 1);
         let _ = std::fs::remove_file(&path);
     }
 

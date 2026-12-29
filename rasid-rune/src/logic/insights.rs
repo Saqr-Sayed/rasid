@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::{Datelike, Local, TimeZone, Timelike};
 
-use super::format::event_duration;
+use super::format::event_overlap;
 
 #[derive(Debug, Clone)]
 pub struct InsightLog {
@@ -52,9 +52,12 @@ fn site_label(l: &InsightLog) -> String {
 }
 
 fn total_secs(logs: &[InsightLog], from: i64, to: i64, now_sec: i64) -> i64 {
+    if to <= from {
+        return 0;
+    }
     logs.iter()
-        .filter(|l| l.event_type != "system" && l.start_time >= from && l.start_time < to)
-        .map(|l| event_duration(l.start_time, l.duration, now_sec).max(0))
+        .filter(|l| l.event_type != "system")
+        .map(|l| event_overlap(l.start_time, l.duration, now_sec, from, to - 1))
         .sum()
 }
 
@@ -91,32 +94,63 @@ pub fn compute_insights(logs: &[InsightLog], week_start: i64, now_sec: i64) -> I
     let mut heatmap = [[0i64; 24]; 7];
 
     for l in logs {
-        if l.start_time < week_start || l.start_time >= week_end {
-            continue;
-        }
         if l.event_type == "system" {
             if l.detail == "away" {
-                away_total += event_duration(l.start_time, l.duration, now_sec).max(0);
+                away_total += event_overlap(
+                    l.start_time,
+                    l.duration,
+                    now_sec,
+                    week_start,
+                    week_end - 1,
+                );
             }
             continue;
         }
-        let secs = event_duration(l.start_time, l.duration, now_sec).max(0);
+        let secs = event_overlap(
+            l.start_time,
+            l.duration,
+            now_sec,
+            week_start,
+            week_end - 1,
+        );
         if secs == 0 {
             continue;
         }
-        let (hour, date) = local_parts(l.start_time);
-        heatmap[((date.weekday().num_days_from_monday() as usize) + 2) % 7][hour as usize] += secs;
-        days.insert(date);
+        let raw_end = l.start_time.saturating_add(
+            l.duration
+                .unwrap_or_else(|| (now_sec - l.start_time).max(0))
+                .max(0),
+        );
+        let clip_start = l.start_time.max(week_start);
+        let clip_end = raw_end.min(week_end);
+        if clip_end > clip_start {
+            let mut t = clip_start;
+            while t < clip_end {
+                let (hour, date) = local_parts(t);
+                let dt = Local.timestamp_opt(t, 0).single();
+                let sec_into_hour = dt
+                    .map(|d| d.minute() * 60 + d.second())
+                    .unwrap_or(0) as i64;
+                let step = (3600 - sec_into_hour).max(1);
+                let seg_end = clip_end.min(t.saturating_add(step));
+                let part = (seg_end - t).max(0);
+                heatmap[((date.weekday().num_days_from_monday() as usize) + 2) % 7]
+                    [hour as usize] += part;
+                days.insert(date);
+                *hours.entry(hour).or_default() += part;
+                if hour < 5 {
+                    night_total += part;
+                }
+                t = seg_end;
+            }
+        }
+        let (hour, _) = local_parts(clip_start);
         *apps.entry(app_label(l)).or_default() += secs;
         if !l.site.is_empty() {
             *sites.entry(site_label(l)).or_default() += secs;
         }
         let cat = if l.category.is_empty() { "other".to_string() } else { l.category.clone() };
         *cats.entry(cat).or_default() += secs;
-        *hours.entry(hour).or_default() += secs;
-        if hour < 5 {
-            night_total += secs;
-        }
         current.push((l, secs, hour));
     }
 
@@ -232,6 +266,28 @@ mod tests {
         assert_eq!(got.night_total, 1200);
         assert_eq!(got.peak_hour, Some(1));
     }
+    #[test]
+    fn cross_midnight_usage_is_split_across_days_and_hours() {
+        let ws = ts(2026, 12, 26, 0, 0);
+        let logs = vec![log("Firefox", "youtube.com", "media", ts(2026, 12, 26, 23, 0), 7200)];
+        let got = compute_insights(&logs, ws, ws + 2 * 86_400);
+        assert_eq!(got.week_total, 7200);
+        assert_eq!(got.active_days, 2);
+        assert_eq!(got.night_total, 3600);
+        assert_eq!(got.heatmap[0][23], 3600);
+        assert_eq!(got.heatmap[1][0], 3600);
+    }
+
+    #[test]
+    fn cross_week_event_splits_between_totals() {
+        let ws = ts(2026, 12, 26, 0, 0);
+        let logs = vec![log("Firefox", "", "browsing", ts(2026, 12, 25, 23, 0), 7200)];
+        let got = compute_insights(&logs, ws, ws + 86_400);
+        assert_eq!(got.prev_week_total, 3600);
+        assert_eq!(got.week_total, 3600);
+        assert_eq!(got.heatmap[0][0], 3600);
+    }
+
     #[test]
     fn heatmap_and_away_time_are_computed() {
         let week_start = ts(2026, 10, 10, 0, 0);

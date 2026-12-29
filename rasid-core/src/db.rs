@@ -25,6 +25,38 @@ pub struct LogEntry {
     pub detail: String,
 }
 
+fn clip_row(
+    start: i64,
+    duration: Option<i64>,
+    _end_time: Option<i64>,
+    from: i64,
+    to_excl: i64,
+    now: i64,
+) -> (i64, Option<i64>, Option<i64>, i64) {
+    let eff_end = match duration {
+        Some(d) => start.saturating_add(d.max(0)),
+        None => now.max(start),
+    };
+    let clip_start = start.max(from);
+    let clip_end = eff_end.min(to_excl);
+    let overlap = (clip_end - clip_start).max(0);
+    match duration {
+        Some(_) => (
+            clip_start,
+            Some(overlap),
+            Some(clip_start.saturating_add(overlap)),
+            overlap,
+        ),
+        None if now <= to_excl => (clip_start, None, None, overlap),
+        None => (
+            clip_start,
+            Some(overlap),
+            Some(clip_start.saturating_add(overlap)),
+            overlap,
+        ),
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct JsonReviewNote {
     pub week: i64,
@@ -359,7 +391,7 @@ impl Db {
         let end = if last_alive > 0 && now - last_alive > 60 { last_alive } else { now };
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "UPDATE activity_logs SET end_time=?1, duration=?1-start_time WHERE end_time IS NULL",
+            "UPDATE activity_logs SET end_time=MAX(start_time,?1), duration=MAX(0,?1-start_time) WHERE end_time IS NULL",
             params![end],
         ).unwrap();
     }
@@ -368,7 +400,10 @@ impl Db {
     pub fn insert_system_event(&self, detail: &str, title: &str, start: i64, end: Option<i64>) -> i64 {
         let conn = self.conn.lock().unwrap();
         let (end_time, duration) = match end {
-            Some(e) => (Some(e), Some(e - start)),
+            Some(e) => {
+                let e = e.max(start);
+                (Some(e), Some(e - start))
+            }
             None => (None, None),
         };
         if let Err(err) = conn.execute(
@@ -387,6 +422,7 @@ impl Db {
         if let Ok(start) = conn.query_row(
             "SELECT start_time FROM activity_logs WHERE id=?1", params![id], |r| r.get::<_, i64>(0)
         ) {
+            let end = end.max(start);
             if let Err(err) = conn.execute(
                 "UPDATE activity_logs SET end_time=?1, duration=?2 WHERE id=?3",
                 params![end, end - start, id],
@@ -412,21 +448,34 @@ impl Db {
 
     /// Lightweight timeline projection for wide-range overview/insights caches.
     pub fn get_summary_logs(&self, from: i64, to: i64) -> Vec<SummaryLog> {
+        self.get_summary_logs_at(from, to, crate::tracker::unix_now())
+    }
+
+    pub fn get_summary_logs_at(&self, from: i64, to: i64, now: i64) -> Vec<SummaryLog> {
+        let to_excl = to.saturating_add(1);
         let conn = self.conn.lock().unwrap();
         let Ok(mut stmt) = conn.prepare(
-            "SELECT event_type,app_name,category,site,start_time,duration
-             FROM activity_logs WHERE start_time>=?1 AND start_time<=?2 ORDER BY start_time DESC",
+            "SELECT event_type,app_name,category,site,start_time,duration,end_time
+             FROM activity_logs
+             WHERE start_time < ?2
+               AND (start_time >= ?1 OR CASE WHEN duration IS NULL THEN MAX(?3, start_time)
+                    ELSE start_time + MAX(duration,0) END > ?1)
+             ORDER BY start_time DESC",
         ) else {
             return Vec::new();
         };
-        stmt.query_map(params![from, to], |r| {
+        stmt.query_map(params![from, to_excl, now], |r| {
+            let start: i64 = r.get(4)?;
+            let duration: Option<i64> = r.get(5)?;
+            let end_time: Option<i64> = r.get(6)?;
+            let (start_time, duration, _, _) = clip_row(start, duration, end_time, from, to_excl, now);
             Ok(SummaryLog {
                 event_type: r.get(0)?,
                 app_name: r.get(1)?,
                 category: r.get(2)?,
                 site: r.get(3)?,
-                start_time: r.get(4)?,
-                duration: r.get(5)?,
+                start_time,
+                duration,
             })
         })
         .map(|rows| rows.filter_map(|r| r.ok()).collect())
@@ -434,11 +483,32 @@ impl Db {
     }
 
     pub fn get_timeline(&self, from: i64, to: i64) -> Vec<LogEntry> {
+        self.get_timeline_at(from, to, crate::tracker::unix_now())
+    }
+
+    pub fn get_timeline_at(&self, from: i64, to: i64, now: i64) -> Vec<LogEntry> {
+        let to_excl = to.saturating_add(1);
         let conn = self.conn.lock().unwrap();
-        let sql = format!("SELECT {} FROM activity_logs WHERE start_time>=?1 AND start_time<=?2 ORDER BY start_time DESC", Self::LOG_COLS);
+        let sql = format!(
+            "SELECT {} FROM activity_logs
+             WHERE start_time < ?2
+               AND (start_time >= ?1 OR CASE WHEN duration IS NULL THEN MAX(?3, start_time)
+                    ELSE start_time + MAX(duration,0) END > ?1)
+             ORDER BY start_time DESC",
+            Self::LOG_COLS
+        );
         let mut stmt = conn.prepare(&sql).unwrap();
-        stmt.query_map(params![from, to], Self::row_to_entry).unwrap()
-            .filter_map(|r| r.ok()).collect()
+        stmt.query_map(params![from, to_excl, now], Self::row_to_entry).unwrap()
+            .filter_map(|r| r.ok())
+            .map(|mut e| {
+                let (start_time, duration, end_time, _) =
+                    clip_row(e.start_time, e.duration, e.end_time, from, to_excl, now);
+                e.start_time = start_time;
+                e.duration = duration;
+                e.end_time = end_time;
+                e
+            })
+            .collect()
     }
 
     pub fn get_status(&self) -> (i64, String, String) {
@@ -527,13 +597,23 @@ impl Db {
     }
     /// Non-system tracked seconds in `[from, to]`.
     pub fn activity_total(&self, from: i64, to: i64) -> i64 {
+        self.activity_total_at(from, to, crate::tracker::unix_now())
+    }
+
+    pub fn activity_total_at(&self, from: i64, to: i64, now: i64) -> i64 {
+        let to_excl = to.saturating_add(1);
         self.conn
             .lock()
             .unwrap()
             .query_row(
-                "SELECT COALESCE(SUM(COALESCE(duration,0)),0) FROM activity_logs
-                 WHERE event_type != 'system' AND start_time>=?1 AND start_time<=?2",
-                params![from, to],
+                "SELECT COALESCE(SUM(MAX(0, MIN(
+                     CASE WHEN duration IS NULL THEN MAX(?3, start_time)
+                          ELSE start_time + MAX(duration,0) END, ?2)
+                     - MAX(start_time, ?1))),0) FROM activity_logs
+                 WHERE event_type != 'system' AND start_time < ?2
+                   AND (start_time >= ?1 OR CASE WHEN duration IS NULL THEN MAX(?3, start_time)
+                        ELSE start_time + MAX(duration,0) END > ?1)",
+                params![from, to_excl, now],
                 |r| r.get::<_, i64>(0),
             )
             .unwrap_or(0)
@@ -549,6 +629,10 @@ impl Db {
     }
 
     pub fn get_report(&self, from: i64, to: i64, group_by: &str) -> Vec<(String, i64)> {
+        self.get_report_at(from, to, group_by, crate::tracker::unix_now())
+    }
+
+    pub fn get_report_at(&self, from: i64, to: i64, group_by: &str, now: i64) -> Vec<(String, i64)> {
         let col = match group_by {
             "app" => "friendly_name",
             "category" => "category",
@@ -556,23 +640,40 @@ impl Db {
             "series" => "series",
             _ => return Vec::new(),
         };
+        let to_excl = to.saturating_add(1);
         let conn = self.conn.lock().unwrap();
         let sql = format!(
-            "SELECT {col}, SUM(COALESCE(duration,0)) AS total FROM activity_logs
-             WHERE start_time>=?1 AND start_time<=?2 AND {col} != ''
+            "SELECT {col}, SUM(MAX(0, MIN(
+                 CASE WHEN duration IS NULL THEN MAX(?3, start_time)
+                      ELSE start_time + MAX(duration,0) END, ?2)
+                 - MAX(start_time, ?1))) AS total FROM activity_logs
+             WHERE start_time < ?2
+               AND (start_time >= ?1 OR CASE WHEN duration IS NULL THEN MAX(?3, start_time)
+                    ELSE start_time + MAX(duration,0) END > ?1)
+               AND {col} != ''
              GROUP BY {col} ORDER BY total DESC");
         let mut stmt = conn.prepare(&sql).unwrap();
-        stmt.query_map(params![from, to], |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
+        stmt.query_map(params![from, to_excl, now], |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
             .filter_map(|r| r.ok()).collect()
     }
 
     pub fn get_series(&self, from: i64, to: i64) -> Vec<(String, String, i64)> {
+        self.get_series_at(from, to, crate::tracker::unix_now())
+    }
+
+    pub fn get_series_at(&self, from: i64, to: i64, now: i64) -> Vec<(String, String, i64)> {
+        let to_excl = to.saturating_add(1);
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT series, episode, duration FROM activity_logs
-             WHERE series != '' AND episode != '' AND duration IS NOT NULL
-               AND start_time>=?1 AND start_time<=?2 ORDER BY start_time").unwrap();
-        stmt.query_map(params![from, to], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap()
+            "SELECT series, episode, MAX(0, MIN(
+                 CASE WHEN duration IS NULL THEN MAX(?3, start_time)
+                      ELSE start_time + MAX(duration,0) END, ?2)
+                 - MAX(start_time, ?1)) FROM activity_logs
+             WHERE series != '' AND episode != '' AND start_time < ?2
+               AND (start_time >= ?1 OR CASE WHEN duration IS NULL THEN MAX(?3, start_time)
+                    ELSE start_time + MAX(duration,0) END > ?1)
+             ORDER BY start_time").unwrap();
+        stmt.query_map(params![from, to_excl, now], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap()
             .filter_map(|r| r.ok()).collect()
     }
 
@@ -581,15 +682,27 @@ impl Db {
     /// صاحب أعلى مجموع مدد (تعادل → الأولى في ترتيب start_time)؛ ترتيب الخرج =
     /// أول صف لكل مجموعة. الاستعلام بلا تغيير — التجميع في Rust بعد الجلب.
     pub fn get_content(&self, from: i64, to: i64) -> Vec<(String, String, String, i64)> {
+        self.get_content_at(from, to, crate::tracker::unix_now())
+    }
+
+    pub fn get_content_at(&self, from: i64, to: i64, now: i64) -> Vec<(String, String, String, i64)> {
+        let to_excl = to.saturating_add(1);
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT media_kind, series, app_name, window_title, duration FROM activity_logs
-             WHERE start_time>=?1 AND start_time<=?2
-               AND duration IS NOT NULL AND media_kind != ''
+            "SELECT media_kind, series, app_name, window_title, start_time, duration, end_time
+             FROM activity_logs
+             WHERE media_kind != '' AND start_time < ?2
+               AND (start_time >= ?1 OR CASE WHEN duration IS NULL THEN MAX(?3, start_time)
+                    ELSE start_time + MAX(duration,0) END > ?1)
              ORDER BY start_time").unwrap();
-        let rows: Vec<(String, String, String, i64)> = stmt.query_map(params![from, to], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?, r.get::<_, i64>(4)?))
+        let rows: Vec<(String, String, String, i64)> = stmt.query_map(params![from, to_excl, now], |r| {
+            let start: i64 = r.get(4)?;
+            let duration: Option<i64> = r.get(5)?;
+            let end_time: Option<i64> = r.get(6)?;
+            let (_, _, _, overlap) = clip_row(start, duration, end_time, from, to_excl, now);
+            let app: String = r.get(2)?;
+            let title: String = r.get(3)?;
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, app, title, overlap))
         }).unwrap().filter_map(|r| r.ok())
         .map(|(kind, series, app, title, dur)| {
             (kind, series, crate::classifier::clean_title(&app, &title), dur)
@@ -2301,9 +2414,9 @@ mod tests {
     }
 
     #[test]
-    fn get_content_excludes_open_and_unclassified_rows() {
+    fn get_content_includes_ongoing_and_excludes_unclassified_rows() {
         let db = tmp_db("content-x");
-        // صف مفتوح (duration NULL — لم يُغلق)
+        // صف مفتوح (duration NULL — لم يُغلق): يُحتسب حتى now
         db.insert_log(&LogEvent { event_type: "media", category: "وسائط", media_kind: "watching",
             friendly: "", site: "", site_friendly: "", series: "", episode: "",
             app: "mpv.desktop", title: "movie.mp4 - mpv" }, 1000);
@@ -2313,7 +2426,89 @@ mod tests {
             app: "code.desktop", title: "main.rs" }, 2000);
         // صف نظامي media_kind=''
         db.insert_system_event("boot", "", 3000, Some(3000));
-        assert!(db.get_content(0, 999_999).is_empty());
+        assert_eq!(
+            db.get_content_at(0, 1299, 1300),
+            vec![("watching".to_string(), String::new(), "movie.mp4".to_string(), 300)]
+        );
+    }
+
+    #[test]
+    fn close_log_and_system_event_clamp_negative_durations() {
+        let db = tmp_db("clamp-neg");
+        let id = db.insert_log(&LogEvent { event_type: "app", category: "other", media_kind: "",
+            friendly: "", site: "", site_friendly: "", series: "", episode: "", app: "x", title: "y" }, 2000);
+        db.close_log(id, 1000);
+        let (end, dur): (Option<i64>, Option<i64>) = db.conn.lock().unwrap().query_row(
+            "SELECT end_time, duration FROM activity_logs WHERE id=?1", params![id],
+            |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!((end, dur), (Some(2000), Some(0)));
+        let sid = db.insert_system_event("away", "", 2000, Some(1000));
+        let dur: Option<i64> = db.conn.lock().unwrap().query_row(
+            "SELECT duration FROM activity_logs WHERE id=?1", params![sid], |r| r.get(0)).unwrap();
+        assert_eq!(dur, Some(0));
+    }
+
+    #[test]
+    fn close_dangling_clamps_to_row_start() {
+        let db = tmp_db("dangling-clamp");
+        let id = db.insert_log(&LogEvent { event_type: "app", category: "other", media_kind: "",
+            friendly: "", site: "", site_friendly: "", series: "", episode: "", app: "x", title: "y" }, 2000);
+        db.set_setting("last_alive", "500");
+        db.close_dangling(10000);
+        let (end, dur): (Option<i64>, Option<i64>) = db.conn.lock().unwrap().query_row(
+            "SELECT end_time, duration FROM activity_logs WHERE id=?1", params![id],
+            |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!((end, dur), (Some(2000), Some(0)));
+    }
+
+    #[test]
+    fn aggregates_count_ongoing_and_clip_to_range() {
+        let db = tmp_db("ongoing-agg");
+        let id = db.insert_log(&LogEvent { event_type: "app", category: "productivity", media_kind: "",
+            friendly: "Editor", site: "", site_friendly: "", series: "", episode: "", app: "editor", title: "main.rs" }, 1000);
+        assert_eq!(db.activity_total_at(0, 1499, 1300), 300);
+        assert_eq!(db.activity_total_at(0, 9999, 1300), 300);
+        assert_eq!(db.get_report_at(0, 1299, "app", 1300), vec![("Editor".to_string(), 300)]);
+        db.close_log(id, 1600);
+        assert_eq!(db.activity_total_at(0, 9999, 5000), 600);
+        assert_eq!(db.activity_total_at(0, 1299, 5000), 300);
+        assert_eq!(db.activity_total_at(1200, 9999, 5000), 400);
+    }
+
+    #[test]
+    fn get_series_includes_ongoing_clipped() {
+        let db = tmp_db("series-ongoing");
+        db.insert_log(&LogEvent { event_type: "media", category: "media", media_kind: "watching",
+            friendly: "", site: "", site_friendly: "", series: "Show", episode: "E1",
+            app: "player", title: "Show E1" }, 1000);
+        assert_eq!(db.get_series_at(0, 1099, 1050), vec![("Show".to_string(), "E1".to_string(), 50)]);
+        assert_eq!(db.get_series_at(1000, 1500, 1050), vec![("Show".to_string(), "E1".to_string(), 50)]);
+    }
+
+    #[test]
+    fn timeline_and_summary_clip_overlapping_rows() {
+        let db = tmp_db("range-clip");
+        let id = db.insert_log(&LogEvent { event_type: "app", category: "productivity", media_kind: "",
+            friendly: "Editor", site: "", site_friendly: "", series: "", episode: "", app: "editor", title: "main.rs" }, 1000);
+        db.close_log(id, 3000);
+        let first = db.get_timeline_at(0, 1999, 9999);
+        assert_eq!(first.len(), 1);
+        assert_eq!((first[0].start_time, first[0].end_time, first[0].duration), (1000, Some(2000), Some(1000)));
+        let second = db.get_timeline_at(2000, 3999, 9999);
+        assert_eq!(second.len(), 1);
+        assert_eq!((second[0].start_time, second[0].end_time, second[0].duration), (2000, Some(3000), Some(1000)));
+        let summary = db.get_summary_logs_at(2000, 3999, 9999);
+        assert_eq!(summary.len(), 1);
+        assert_eq!((summary[0].start_time, summary[0].duration), (2000, Some(1000)));
+
+        let open = db.insert_log(&LogEvent { event_type: "app", category: "other", media_kind: "",
+            friendly: "", site: "", site_friendly: "", series: "", episode: "", app: "x", title: "y" }, 5000);
+        let ongoing = db.get_timeline_at(4000, 5999, 5500);
+        let row = ongoing.iter().find(|r| r.id == open).unwrap();
+        assert_eq!((row.start_time, row.end_time, row.duration), (5000, None, None));
+        let clipped_open = db.get_timeline_at(4000, 5199, 5500);
+        let row = clipped_open.iter().find(|r| r.id == open).unwrap();
+        assert_eq!((row.start_time, row.end_time, row.duration), (5000, Some(5200), Some(200)));
     }
 
     #[test]

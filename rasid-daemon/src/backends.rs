@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use rasid_core::tracker::WindowSource;
 use x11rb::connection::Connection as _;
+use x11rb::protocol::screensaver::ConnectionExt as _;
 use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
 use x11rb::rust_connection::RustConnection;
 use zbus::blocking::Connection;
@@ -20,6 +21,78 @@ pub type ActiveCache = Arc<Mutex<(String, String)>>;
 
 pub fn new_active_cache() -> ActiveCache {
     Arc::new(Mutex::new((String::new(), String::new())))
+}
+
+pub fn idle_secs_from_logind(hint: bool, since_us: u64, now_us: u64) -> Option<u64> {
+    if !hint {
+        return Some(0);
+    }
+    if since_us == 0 || now_us < since_us {
+        return None;
+    }
+    Some((now_us - since_us) / 1_000_000)
+}
+
+/// Shared idle probe for Wayland backends without a native API: tries the
+/// freedesktop ScreenSaver service, then logind's seat IdleHint/IdleSinceHint.
+struct IdleProbe {
+    conn: Option<Connection>,
+}
+
+impl IdleProbe {
+    fn new() -> Self {
+        IdleProbe {
+            conn: Connection::session().ok(),
+        }
+    }
+
+    fn logind_prop<T: TryFrom<zbus::zvariant::OwnedValue>>(
+        conn: &Connection,
+        prop: &str,
+    ) -> Option<T> {
+        let reply = conn
+            .call_method(
+                Some(zbus::names::BusName::from_static_str("org.freedesktop.login1").unwrap()),
+                "/org/freedesktop/login1/seat/seat0",
+                Some(
+                    zbus::names::InterfaceName::from_static_str("org.freedesktop.DBus.Properties")
+                        .unwrap(),
+                ),
+                "Get",
+                &("org.freedesktop.login1.Seat", prop),
+            )
+            .ok()?;
+        let val: zbus::zvariant::OwnedValue = reply.body().deserialize().ok()?;
+        T::try_from(val).ok()
+    }
+
+    fn logind_idle(conn: &Connection) -> Option<u64> {
+        let hint: bool = Self::logind_prop(conn, "IdleHint")?;
+        let since: u64 = Self::logind_prop(conn, "IdleSinceHint").unwrap_or(0);
+        let now_us = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_micros() as u64;
+        idle_secs_from_logind(hint, since, now_us)
+    }
+
+    fn idle_seconds(&mut self) -> Option<u64> {
+        let conn = self.conn.as_ref()?;
+        for (dest, path, iface) in [
+            ("org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver", "org.freedesktop.ScreenSaver"),
+            ("org.kde.screensaver", "/ScreenSaver", "org.kde.screensaver"),
+            ("org.gnome.ScreenSaver", "/org/gnome/ScreenSaver", "org.gnome.ScreenSaver"),
+        ] {
+            let Ok(dest) = zbus::names::BusName::from_static_str(dest) else { continue };
+            let Ok(iface) = zbus::names::InterfaceName::from_static_str(iface) else { continue };
+            if let Ok(reply) = conn.call_method(Some(dest), path, Some(iface), "GetSessionIdleTime", &()) {
+                if let Ok(ms) = reply.body().deserialize::<u32>() {
+                    return Some((ms / 1000) as u64);
+                }
+            }
+        }
+        Self::logind_idle(conn)
+    }
 }
 
 /// Normalized desktop hints, strongest first. Splits XDG_CURRENT_DESKTOP on
@@ -144,6 +217,7 @@ impl WindowSource for GnomeBackend {
 /// any error ⇒ ("","") for that poll.
 pub struct HyprlandBackend {
     sock: PathBuf,
+    idle: IdleProbe,
 }
 
 impl HyprlandBackend {
@@ -173,12 +247,16 @@ impl HyprlandBackend {
     pub fn new() -> Option<Self> {
         if let Some(p) = Self::socket_path() {
             if p.exists() {
-                return Some(HyprlandBackend { sock: p });
+                return Some(HyprlandBackend {
+                    sock: p,
+                    idle: IdleProbe::new(),
+                });
             }
         }
         if Self::has_hyprctl() {
             return Some(HyprlandBackend {
                 sock: PathBuf::new(),
+                idle: IdleProbe::new(),
             });
         }
         None
@@ -230,6 +308,10 @@ impl WindowSource for HyprlandBackend {
             .or_else(Self::query_hyprctl)
             .unwrap_or_default()
     }
+
+    fn idle_seconds(&mut self) -> Option<u64> {
+        self.idle.idle_seconds()
+    }
 }
 
 /// Sway: `$SWAYSOCK` i3-ipc frame `"i3-ipc"` + len u32 LE + type u32 LE
@@ -239,6 +321,7 @@ impl WindowSource for HyprlandBackend {
 /// Never blocks: 300ms socket timeouts, any error ⇒ ("","") for that poll.
 pub struct SwayBackend {
     sock: PathBuf,
+    idle: IdleProbe,
 }
 
 impl SwayBackend {
@@ -249,7 +332,10 @@ impl SwayBackend {
             return None;
         }
         UnixStream::connect(&path).ok()?;
-        Some(SwayBackend { sock: path })
+        Some(SwayBackend {
+            sock: path,
+            idle: IdleProbe::new(),
+        })
     }
 
     fn request_tree(sock: &PathBuf) -> Option<serde_json::Value> {
@@ -315,6 +401,10 @@ impl WindowSource for SwayBackend {
             .and_then(|t| find_focused(&t))
             .unwrap_or_default()
     }
+
+    fn idle_seconds(&mut self) -> Option<u64> {
+        self.idle.idle_seconds()
+    }
 }
 
 /// KDE: the KWin script `packaging/kwin-rasid` pushes active-window changes over
@@ -324,6 +414,7 @@ impl WindowSource for SwayBackend {
 /// synchronously, so construction is hint-based, not handshake-based.
 pub struct KdeBackend {
     cache: ActiveCache,
+    idle: IdleProbe,
 }
 
 impl KdeBackend {
@@ -346,7 +437,10 @@ impl KdeBackend {
 
     pub fn new(cache: ActiveCache) -> Option<Self> {
         if Self::hinted() || Self::script_dir().is_some() {
-            Some(KdeBackend { cache })
+            Some(KdeBackend {
+                cache,
+                idle: IdleProbe::new(),
+            })
         } else {
             None
         }
@@ -357,6 +451,10 @@ impl WindowSource for KdeBackend {
     fn active_window(&mut self) -> (String, String) {
         self.cache.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
+
+    fn idle_seconds(&mut self) -> Option<u64> {
+        self.idle.idle_seconds()
+    }
 }
 
 /// X11: `_NET_ACTIVE_WINDOW` on root → `_NET_WM_NAME` (fallback `WM_NAME`) +
@@ -366,6 +464,7 @@ impl WindowSource for KdeBackend {
 pub struct X11Backend {
     conn: RustConnection,
     root: u32,
+    idle: IdleProbe,
 }
 
 impl X11Backend {
@@ -373,7 +472,11 @@ impl X11Backend {
         std::env::var("DISPLAY").ok().filter(|s| !s.is_empty())?;
         let (conn, screen) = x11rb::connect(None).ok()?;
         let root = conn.setup().roots.get(screen)?.root;
-        Some(X11Backend { conn, root })
+        Some(X11Backend {
+            conn,
+            root,
+            idle: IdleProbe::new(),
+        })
     }
 
     fn atom(&self, name: &[u8]) -> Option<u32> {
@@ -447,6 +550,15 @@ impl WindowSource for X11Backend {
         let title = self.text_prop(win, &[b"_NET_WM_NAME", b"WM_NAME"]);
         let app = self.class_of(win);
         (app, title)
+    }
+
+    fn idle_seconds(&mut self) -> Option<u64> {
+        if let Ok(cookie) = self.conn.screensaver_query_info(self.root) {
+            if let Ok(info) = cookie.reply() {
+                return Some((info.ms_since_user_input / 1000) as u64);
+            }
+        }
+        self.idle.idle_seconds()
     }
 }
 
@@ -562,7 +674,11 @@ impl WindowSource for AnyBackend {
     fn idle_seconds(&mut self) -> Option<u64> {
         match self {
             AnyBackend::Gnome(b) => b.idle_seconds(),
-            _ => None,
+            AnyBackend::Kde(b) => b.idle_seconds(),
+            AnyBackend::Hyprland(b) => b.idle_seconds(),
+            AnyBackend::Sway(b) => b.idle_seconds(),
+            AnyBackend::X11(b) => b.idle_seconds(),
+            AnyBackend::Cosmic(_) | AnyBackend::Idle => None,
         }
     }
 }
@@ -747,6 +863,14 @@ mod tests {
     }
 
     #[test]
+    fn logind_idle_math_handles_active_and_idle_seats() {
+        assert_eq!(idle_secs_from_logind(false, 10_000_000, 15_000_000), Some(0));
+        assert_eq!(idle_secs_from_logind(true, 10_000_000, 15_000_000), Some(5));
+        assert_eq!(idle_secs_from_logind(true, 0, 15_000_000), None);
+        assert_eq!(idle_secs_from_logind(true, 20_000_000, 15_000_000), None);
+    }
+
+    #[test]
     fn idle_returns_empty_pair() {
         let mut b = AnyBackend::Idle;
         assert_eq!(b.active_window(), (String::new(), String::new()));
@@ -823,6 +947,7 @@ mod tests {
         let cache = new_active_cache();
         let mut b = KdeBackend {
             cache: cache.clone(),
+            idle: IdleProbe::new(),
         };
         assert_eq!(b.active_window(), (String::new(), String::new()));
         *cache.lock().unwrap() = ("org.kde.dolphin".to_string(), "Home".to_string());

@@ -8,7 +8,7 @@ rasid-core = { path = "../rasid-core" }
 chrono = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-x11rb = "0.13"
+x11rb = { version = "0.13", features = ["screensaver"] }
 zbus = "4"
 tokio = { version = "1", features = ["full"] }
 dirs = "5"

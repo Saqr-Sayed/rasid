@@ -819,7 +819,12 @@ pub async fn fetch_snapshot(
         let mut rows: Vec<TimelineRow> = cache
             .insights_entries
             .iter()
-            .filter(|e| e.event_type != "system" && e.start_time >= week_start && e.start_time < week_end)
+            .filter(|e| {
+                let dur = e.duration.unwrap_or((now - e.start_time).max(0)).max(0);
+                e.event_type != "system"
+                    && e.start_time < week_end
+                    && e.start_time.saturating_add(dur) > week_start
+            })
             .map(TimelineRow::from_entry)
             .collect();
         rows.sort_by(|a, b| b.start_time.cmp(&a.start_time).then_with(|| b.id.cmp(&a.id)));
@@ -893,7 +898,12 @@ pub async fn fetch_snapshot(
     // Today is always fetched live; overlay it in place on the cached selected
     // year so the current day/month columns stay fresh without cloning 100k rows.
     if y_key == year_of(today_mid) {
-        cache.year.retain(|l| l.start_time < today_mid || l.start_time >= today_mid + 86400);
+        let tomorrow = today_mid + 86400;
+        cache.year.retain(|l| {
+            let Some(d) = l.duration else { return false };
+            let end = l.start_time.saturating_add(d.max(0));
+            l.start_time >= tomorrow || (l.start_time < today_mid && end <= today_mid)
+        });
         cache.year.extend(today_logs.iter().cloned());
     }
     let overview = compute_overview(

@@ -61,9 +61,24 @@ pub fn format_duration_lang(lang: crate::i18n::Lang, secs: Option<i64>) -> Strin
 /// Never negative.
 pub fn event_duration(start_time: i64, duration: Option<i64>, now_sec: i64) -> i64 {
     match duration {
-        Some(d) => d,
+        Some(d) => d.max(0),
         None => (now_sec - start_time).max(0),
     }
+}
+
+/// Seconds of `[start_time, start_time + duration)` (open → ends at now) that
+/// fall inside the inclusive range `[from, to]`.
+pub fn event_overlap(
+    start_time: i64,
+    duration: Option<i64>,
+    now_sec: i64,
+    from: i64,
+    to: i64,
+) -> i64 {
+    let end = start_time.saturating_add(event_duration(start_time, duration, now_sec));
+    let s = start_time.max(from);
+    let e = end.min(to.saturating_add(1));
+    (e - s).max(0)
 }
 
 #[cfg(test)]
@@ -117,5 +132,14 @@ mod tests {
     #[test]
     fn event_duration_never_negative() {
         assert_eq!(event_duration(2000, None, 1000), 0);
+        assert_eq!(event_duration(1000, Some(-60), 9999), 0);
+    }
+
+    #[test]
+    fn event_overlap_clips_to_range_and_handles_ongoing() {
+        assert_eq!(event_overlap(1000, Some(3600), 9999, 1000, 2799), 1800);
+        assert_eq!(event_overlap(1000, Some(3600), 9999, 2800, 4599), 1800);
+        assert_eq!(event_overlap(1000, None, 1500, 1000, 1599), 500);
+        assert_eq!(event_overlap(2000, Some(600), 9999, 0, 1999), 0);
     }
 }

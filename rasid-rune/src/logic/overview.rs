@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use chrono::{Datelike, Local, NaiveDate, TimeZone};
 
 use super::dates::{day_range, dow, dow_of_date, midnight_ts, month_range};
-use super::format::event_duration;
+use super::format::{event_duration, event_overlap};
 use super::limits::{day_overage, DayLog, LimitRule};
 
 /// Minimal log shape for aggregation (mirrors the `LogEntry` fields used by overview.ts).
@@ -39,19 +39,34 @@ pub fn weeks_count(start_times: &[i64], cap: usize) -> usize {
 }
 
 /// Sum of durations of non-system logs on the same local day-of-week as `target`.
-pub fn same_dow_sum(logs: &[MiniLog], target: NaiveDate) -> i64 {
+pub fn same_dow_sum(logs: &[MiniLog], target: NaiveDate, now_sec: i64) -> i64 {
     let wd = dow_of_date(target);
-    logs.iter()
-        .filter(|l| {
-            l.event_type != "system"
-                && Local
-                    .timestamp_opt(l.start_time, 0)
-                    .single()
-                    .map(|dt| dow_of_date(dt.date_naive()) == wd)
-                    .unwrap_or(false)
-        })
-        .map(|l| l.duration.unwrap_or(0))
-        .sum()
+    let mut total = 0i64;
+    for l in logs.iter().filter(|l| l.event_type != "system") {
+        let dur = event_duration(l.start_time, l.duration, now_sec);
+        if dur <= 0 {
+            continue;
+        }
+        let end = l.start_time.saturating_add(dur);
+        let mut day = super::dates::start_of_day(l.start_time);
+        while day < end {
+            let date = Local
+                .timestamp_opt(day, 0)
+                .single()
+                .map(|dt| dt.date_naive());
+            if date.map(|d| dow_of_date(d) == wd).unwrap_or(false) {
+                total += event_overlap(
+                    l.start_time,
+                    l.duration,
+                    now_sec,
+                    day,
+                    day.saturating_add(86_399),
+                );
+            }
+            day = day.saturating_add(86_400);
+        }
+    }
+    total
 }
 
 /// Hour-axis ceiling: `ceil(max(max_day, avg_day))`, minimum 1.
@@ -132,13 +147,11 @@ fn year_of(ts: i64) -> i32 {
         .unwrap_or(1970)
 }
 
-/// Sum of non-system durations with `start_time` in `[from, to]`.
+/// Sum of non-system seconds overlapping `[from, to]`.
 fn range_total(logs: &[DayLog], from: i64, to: i64, now_sec: i64) -> i64 {
     logs.iter()
-        .filter(|l| {
-            l.event_type != "system" && l.start_time >= from && l.start_time <= to
-        })
-        .map(|l| event_duration(l.start_time, l.duration, now_sec))
+        .filter(|l| l.event_type != "system")
+        .map(|l| event_overlap(l.start_time, l.duration, now_sec, from, to))
         .sum()
 }
 
@@ -148,11 +161,25 @@ fn day_total_on(logs: &[DayLog], midnight: i64, now_sec: i64) -> i64 {
     range_total(logs, midnight, midnight + 86400 - 1, now_sec)
 }
 
-/// Day-scoped logs for overage math (mirrors `dayLogs(day)`).
-fn logs_of_day<'a>(logs: &'a [DayLog], midnight: i64) -> Vec<DayLog> {
+/// Day-scoped logs for overage math, clipped to `[midnight, midnight+86400)`.
+fn logs_of_day(logs: &[DayLog], midnight: i64, now_sec: i64) -> Vec<DayLog> {
     logs.iter()
-        .filter(|l| l.start_time >= midnight && l.start_time < midnight + 86400)
-        .cloned()
+        .filter_map(|l| {
+            let overlap = event_overlap(
+                l.start_time,
+                l.duration,
+                now_sec,
+                midnight,
+                midnight + 86400 - 1,
+            );
+            if overlap <= 0 && l.start_time < midnight || l.start_time >= midnight + 86400 {
+                return None;
+            }
+            let mut row = l.clone();
+            row.start_time = l.start_time.max(midnight);
+            row.duration = Some(overlap);
+            Some(row)
+        })
         .collect()
 }
 
@@ -181,28 +208,36 @@ pub fn compute_overview(
     now_sec: i64,
 ) -> ComputedOverview {
     let day_total_of = |mid: i64| day_total_on(year_logs, mid, now_sec);
-    let selected_total: i64 = day_logs
-        .iter()
-        .filter(|l| l.event_type != "system")
-        .map(|l| event_duration(l.start_time, l.duration, now_sec))
-        .sum();
-    let week_total: i64 = week_logs
-        .iter()
-        .filter(|l| l.event_type != "system")
-        .map(|l| event_duration(l.start_time, l.duration, now_sec))
-        .sum();
-    let year_total: i64 = year_logs
-        .iter()
-        .filter(|l| l.event_type != "system")
-        .map(|l| event_duration(l.start_time, l.duration, now_sec))
-        .sum();
+    let selected_total = range_total(
+        day_logs,
+        selected_midnight,
+        selected_midnight + 86400 - 1,
+        now_sec,
+    );
+    let (week_from, week_to) = match (days.first(), days.last()) {
+        (Some(&a), Some(&b)) => (a, b + 86400 - 1),
+        _ => (selected_midnight, selected_midnight + 86400 - 1),
+    };
+    let week_total = range_total(week_logs, week_from, week_to, now_sec);
+    let selected_year = year_of(selected_midnight);
+    let year_from = midnight_ts(
+        NaiveDate::from_ymd_opt(selected_year, 1, 1).unwrap_or_else(|| NaiveDate::from_ymd_opt(1970, 1, 1).unwrap()),
+    );
+    let year_to = midnight_ts(
+        NaiveDate::from_ymd_opt(selected_year, 12, 31).unwrap_or_else(|| NaiveDate::from_ymd_opt(1970, 12, 31).unwrap()),
+    ) + 86400 - 1;
+    let year_total = range_total(year_logs, year_from, year_to, now_sec);
     let (sel_m_from, sel_m_to) = month_range(selected_midnight);
     let sel_month_total = range_total(year_logs, sel_m_from, sel_m_to, now_sec);
-    let now_month_total: i64 = now_month_logs
-        .iter()
-        .filter(|l| l.event_type != "system")
-        .map(|l| event_duration(l.start_time, l.duration, now_sec))
-        .sum();
+    let now_date = Local
+        .timestamp_opt(now_sec, 0)
+        .single()
+        .map(|dt| dt.date_naive())
+        .unwrap_or_else(|| NaiveDate::from_ymd_opt(1970, 1, 1).unwrap());
+    let now_month_first = NaiveDate::from_ymd_opt(now_date.year(), now_date.month(), 1)
+        .unwrap_or_else(|| NaiveDate::from_ymd_opt(1970, 1, 1).unwrap());
+    let (now_m_from, now_m_to) = month_range(midnight_ts(now_month_first));
+    let now_month_total = range_total(now_month_logs, now_m_from, now_m_to, now_sec);
 
     // Averages over history + current week (mirrors `avgWindow`).
     let avg_src: Vec<DayLog> = history_logs
@@ -230,7 +265,7 @@ pub fn compute_overview(
             event_type: l.event_type.clone(),
         })
         .collect();
-    let avg_day_now = same_dow_sum(&mini, selected_date) / divisor;
+    let avg_day_now = same_dow_sum(&mini, selected_date, now_sec) / divisor;
     let avg_week = avg_total / divisor;
     let avg_month = year_total / 12;
 
@@ -249,7 +284,7 @@ pub fn compute_overview(
                 .iter()
                 .map(|&mid| {
                     let total = day_total_of(mid);
-                    let day_logs = logs_of_day(year_logs, mid);
+                    let day_logs = logs_of_day(year_logs, mid, now_sec);
                     let over = day_overage(&day_logs, limits, now_sec).min(total.max(0)).max(0);
                     let wd = WEEKDAYS[dow(mid) as usize % 7];
                     ColumnData {
@@ -430,7 +465,57 @@ mod tests {
             MiniLog { start_time: sat, duration: Some(50), event_type: "system".into() },
         ];
         let target = Local.timestamp_opt(sat, 0).unwrap().date_naive();
-        assert_eq!(same_dow_sum(&logs, target), 100);
+        assert_eq!(same_dow_sum(&logs, target, sat + 1000), 100);
+    }
+
+    #[test]
+    fn same_dow_sum_allocates_cross_midnight_to_matching_day() {
+        // Friday 2026-10-09 23:00 for 2h → 1h Friday, 1h Saturday.
+        let start = ts(2026, 10, 9, 23, 0);
+        let logs = vec![MiniLog { start_time: start, duration: Some(7200), event_type: "app".into() }];
+        let fri = Local.timestamp_opt(ts(2026, 10, 9, 12, 0), 0).unwrap().date_naive();
+        let sat = Local.timestamp_opt(ts(2026, 10, 10, 12, 0), 0).unwrap().date_naive();
+        assert_eq!(same_dow_sum(&logs, fri, start + 7200), 3600);
+        assert_eq!(same_dow_sum(&logs, sat, start + 7200), 3600);
+    }
+
+    #[test]
+    fn range_total_clips_and_halves_overnight_events() {
+        let start = 1000;
+        let logs = vec![DayLog { start_time: start, duration: Some(3600), event_type: "app".into(),
+            app_name: "x".into(), category: "other".into(), site: String::new() }];
+        assert_eq!(range_total(&logs, 1000, 2799, 9999), 1800);
+        assert_eq!(range_total(&logs, 2800, 4599, 9999), 1800);
+        let ongoing = vec![DayLog { start_time: 1000, duration: None, event_type: "app".into(),
+            app_name: "x".into(), category: "other".into(), site: String::new() }];
+        assert_eq!(range_total(&ongoing, 1000, 1199, 1500), 200);
+    }
+
+    #[test]
+    fn compute_day_columns_split_cross_midnight_total() {
+        let day1 = ts(2026, 10, 9, 0, 0);
+        let day2 = day1 + 86400;
+        let days: Vec<i64> = (0..7).map(|i| day1 + i * 86400).collect();
+        let log = day_log_at(ts(2026, 10, 9, 23, 0), 7200);
+        let logs = vec![log];
+        let limits: Vec<LimitRule> = vec![];
+        let out = compute_overview(
+            OverviewPeriod::Day,
+            &days,
+            day2,
+            day1,
+            &logs,
+            &logs,
+            &logs,
+            &logs,
+            &[],
+            &logs,
+            &limits,
+            day2 + 3600,
+        );
+        assert_eq!(out.card1_total, 3600);
+        assert_eq!(out.columns[0].total_secs, 3600);
+        assert_eq!(out.columns[1].total_secs, 3600);
     }
 
     #[test]

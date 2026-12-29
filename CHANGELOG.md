@@ -21,6 +21,11 @@ All notable changes to Rasid, per release (tags `v1`, `v2`, …).
 - Add idle/away detection with configurable threshold, keyword/regex
   auto-categorization rules, Arabic/English natural-language timeline search,
   and a 7×24 activity heatmap in Insights.
+- Usage-time accuracy: clamp negative durations, count ongoing sessions in
+  totals/reports/content/summaries, allocate cross-midnight and week-boundary
+  sessions to the right day/hour buckets, flush away time on sleep/logout/
+  power-off, and add desktop idle probes for KDE, Hyprland, Sway, and X11
+  (ScreenSaver DBus / logind IdleHint / XScreenSaver).
 - Add data ownership tools: SQLite backup, range CSV export, confirmed restore
   with sidecar backup, optional retention pruning, weekly review notes in
   Insights, and a storage-error banner for unreadable databases.
