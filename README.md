@@ -4,14 +4,14 @@
 
 [![License](https://img.shields.io/github/license/Saqr-Sayed/rasid)](LICENSE)
 
-**Rasid** (راصد, “the observer”) is a quiet time tracker for Linux and Windows 10/11 desktops. It keeps a private record of where your day actually went — apps and open windows, media you play, files you touch, and when your machine boots, sleeps, and wakes — and turns that record into a clear timeline and overview.
+**Rasid** (راصد, “the observer”) is a quiet time tracker for Linux, Windows 10/11, and macOS 13+ desktops. It keeps a private record of where your day actually went — apps and open windows, media you play, files you touch, and when your machine boots, sleeps, and wakes — and turns that record into a clear timeline and overview.
 
 Everything stays in a single SQLite file on your computer. No account, no cloud, no telemetry.
 
 ## What it tracks
 
 - **Apps and windows** — every foreground window, with start and end times and friendly app names you can override.
-- **Media** — the actual track, film, or episode playing in MPRIS-aware players on Linux and SMTC-aware players on Windows, such as Spotify, VLC, and mpv.
+- **Media** — the actual track, film, or episode playing in MPRIS-aware players on Linux, SMTC-aware players on Windows, and Music/Spotify via AppleScript on macOS, such as Spotify, VLC, and mpv.
 - **Files** — creates, deletes, and renames in Desktop, Documents, Downloads, Pictures, Videos, and Music, grouped into short summaries.
 - **Sessions** — boot, login, logout, lock, sleep, wake, and power-off events.
 
@@ -30,7 +30,7 @@ Everything stays in a single SQLite file on your computer. No account, no cloud,
 - Scheduled daily (21:00) or weekly (Friday 21:00) desktop summaries with top app and category, plus a one-click reset for snoozed limit alerts in Settings.
 - Full keyboard shortcuts: `Ctrl+1..4` switch views, `Ctrl+,` toggles Settings, `F` starts/stops Focus, and `Esc` closes Settings, with shortcut hints in Settings. The Rune UI was verified through AT-SPI with Orca on GNOME 51 (`scripts/atspi-smoke.py`).
 
-On Linux, closing the window closes only the interface; the background daemon keeps collecting activity. On Windows, closing the window hides Rasid to the tray and the in-process tracker keeps collecting activity until you choose **Quit**.
+On Linux, closing the window closes only the interface; the background daemon keeps collecting activity. On Windows and macOS, closing the window hides Rasid to the tray/menu bar and the in-process tracker keeps collecting activity until you choose **Quit**.
 
 ## How it fits together
 
@@ -38,7 +38,7 @@ On Linux, closing the window closes only the interface; the background daemon ke
 |---|---|
 | `rasid-core` | Shared tracking logic, classifiers, and the SQLite database. |
 | `rasid-daemon` | Linux-only background service on D-Bus: watches the active window, MPRIS media, files, and logind sessions. |
-| `rasid-rune` | Native [Rune](https://github.com/anomalyco/rune) desktop app. On Linux it uses the daemon over D-Bus and falls back to reading the database directly; on Windows it runs the tracker in-process with a tray icon. |
+| `rasid-rune` | Native [Rune](https://github.com/anomalyco/rune) desktop app. On Linux it uses the daemon over D-Bus and falls back to reading the database directly; on Windows and macOS it uses the local database and runs the tracker in-process with a tray/menu-bar icon. |
 | `packaging/` | Linux desktop entry, icons, systemd user unit, and the GNOME Shell extension `rasid@saqr`. |
 
 ## Build and install (Linux / GNOME)
@@ -91,10 +91,25 @@ cargo build --release -p rasid-rune
 
 The release binary is `target\release\rasid-rune.exe`. Windows has no separate daemon: the desktop app tracks the foreground window, idle time, media sessions, file changes, and session events itself, and adds a tray icon to reopen the window or quit. Enable **Launch at login** in Settings to start Rasid with Windows.
 
+## Build and run (macOS 13+)
+
+You need Rust 1.99.1 (pinned in `rust-toolchain.toml`) and Xcode Command Line Tools. For development, `cargo run -p rasid-rune` works, but notification and launch-at-login testing requires a bundled `.app`:
+
+```sh
+cargo install --git https://github.com/anomalyco/rune --rev fe9b5cfd5409a32d66958d3ecad4645197ae2c75 rune-cli
+rune bundle -p rasid-rune --bin rasid-rune --name راصد --id com.saqr.rasid \
+  --version 1.0.0 --icon rasid-rune/assets/icon.png --min-macos 13.0 \
+  --usage NSAppleEventsUsageDescription="Rasid reads the current track name from Music and Spotify." \
+  --format app --sign-identity - --out-dir target/bundle
+```
+
+macOS has no separate daemon: the desktop app tracks the foreground window (window titles require Accessibility permission in System Settings → Privacy & Security → Accessibility), idle time, Music/Spotify playback via AppleScript Automation permission, files, and session events, with a menu-bar icon. Notifications only work when running the `.app` bundle, and launch at login requires macOS 13+ (bundled app). Other media players rely on their window titles.
+
 ## Where your data lives
 
 - Database on Linux: `~/.local/share/rasid/activity.db`
 - Database on Windows: `%LOCALAPPDATA%\rasid\activity.db`
+- Database on macOS: `~/Library/Application Support/rasid/activity.db`
 - Service logs (Linux): `journalctl --user -u rasid.service`
 
 To back up everything, copy the database file. To start fresh, stop the service and remove it.

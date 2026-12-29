@@ -2,10 +2,10 @@
 
 Native [Rune](https://github.com/anomalyco/rune) frontend for Rasid. On Linux it
 talks to the daemon over D-Bus (`com.saqr.rasid`) and falls back to the local
-SQLite database. On Windows it uses the local SQLite database directly and runs
-the tracker in-process (foreground window, idle, SMTC media, file watcher, power
-and session events) with a tray icon; aggregation and formatting helpers live in
-`src/logic/`.
+SQLite database. On Windows and macOS it uses the local SQLite database directly
+and runs the tracker in-process (foreground window, idle, SMTC/AppleScript media,
+file watcher, power and session events) with a tray/menu-bar icon; aggregation
+and formatting helpers live in `src/logic/`.
 
 The "Rasid Nocturne" identity leads with a near-black plum canvas, luminous rose
 and apricot/mint/periwinkle accents, a side rail, and a radial time breakdown.
@@ -55,6 +55,15 @@ with the Desktop development with C++ workload), then build with
 Closing the window hides Rasid in the tray while tracking continues; quit from
 the tray menu to stop it. Data lives at `%LOCALAPPDATA%\rasid\activity.db`, and
 no D-Bus or separate daemon is used.
+
+On macOS 13+, install the Xcode Command Line Tools and build with
+`cargo build --release -p rasid-rune`. The in-process tracker reads window titles
+with Accessibility permission (without it titles are empty), polls Music/Spotify
+via AppleScript (Automation permission; other players use window titles), and
+shows a menu-bar icon. Notifications and **Launch at login** only work when the
+app runs from a bundled `.app` (`rune bundle`, see the root README). Data lives
+at `~/Library/Application Support/rasid/activity.db`; no D-Bus or separate daemon
+is used.
 
 ## Headless snapshots
 
