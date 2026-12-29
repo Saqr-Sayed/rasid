@@ -204,26 +204,31 @@ pub fn page(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
         .child(head)
         .child(chart);
 
-    let lower = timeline_preview(s, p, lang, dark);
+    let timeline_col = timeline_preview(s, p, lang, dark);
+    let breakdown = gauge_card(s, ov, p, lang, dark, &card1_label, &card1_avg_label);
 
-    let right = col()
+    let main = col()
         .key("overview-main")
         .grow(1.0)
         .min_w(0.0)
         .min_h(0.0)
         .gap(16.0)
         .child(top_card)
-        .child(lower);
+        .child(breakdown);
 
-    row()
+    let page = row()
         .key("overview-page")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .gap(16.0)
-        .items_stretch()
-        .child(gauge_card(s, ov, p, lang, dark, &card1_label, &card1_avg_label))
-        .child(right)
+        .items_stretch();
+    // Keep the vertical activity column physically left in both RTL and LTR.
+    if lang.is_rtl() {
+        page.child(main).child(timeline_col)
+    } else {
+        page.child(timeline_col).child(main)
+    }
 }
 
 fn arc_path(cx: f32, cy: f32, r: f32, start_deg: f32, end_deg: f32) -> String {
@@ -351,7 +356,12 @@ fn gauge_card(
         );
 
     // Single-column legend of the top three categories plus the combined remainder.
-    let mut legend = col().key("ov-legend").w_full().gap(10.0);
+    let mut legend = col()
+        .key("ov-legend")
+        .grow(1.0)
+        .min_w(0.0)
+        .max_w(360.0)
+        .gap(10.0);
     for (idx, (label, secs, color)) in slices.iter().enumerate() {
         legend = legend.child(
             row()
@@ -385,26 +395,25 @@ fn gauge_card(
         );
     }
 
-    let center = col()
+    let center = row()
         .key("ov-gauge-center")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .items_center()
         .justify_center()
-        .gap(26.0)
+        .gap(32.0)
         .child(ring)
         .child(legend);
 
     common::panel(p)
         .key("overview-gauge")
-        .w(316.0)
-        .shrink()
-        .h_full()
+        .w_full()
+        .grow(1.0)
+        .min_w(0.0)
         .min_h(0.0)
         .padding(24.0)
         .gap(18.0)
-        .items_center()
         .child(
             row()
                 .w_full()
@@ -595,25 +604,32 @@ fn timeline_preview(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
         "timeline.eventCount",
         &[("n", &s.snapshot.logs.len().to_string())],
     );
-    let header = row()
+    let header = col()
         .key("ov-timeline-head")
         .w_full()
-        .center_y()
-        .gap(10.0)
+        .gap(6.0)
         .child(
-            text(t(lang, "timeline.title"))
-                .font(common::style(17.0, 900.0))
-                .color(p.ink),
+            row()
+                .w_full()
+                .center_y()
+                .gap(8.0)
+                .child(
+                    text(t(lang, "timeline.title"))
+                        .font(common::style(16.5, 900.0))
+                        .color(p.ink)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(
+                    common::text_button("ov-timeline-all", &t(lang, "app.viewAll"), p, false)
+                        .on_press(|s: &mut State| s.switch_view(View::Timeline)),
+                ),
         )
         .child(
             text(count_label)
-                .font(common::style(13.0, 600.0))
+                .font(common::style(12.5, 600.0))
                 .color(p.ink_muted),
-        )
-        .child(el().grow(1.0))
-        .child(
-            common::text_button("ov-timeline-all", &t(lang, "app.viewAll"), p, false)
-                .on_press(|s: &mut State| s.switch_view(View::Timeline)),
         );
 
     let mut body = col().w_full().gap(4.0).padding(2.0);
@@ -632,8 +648,9 @@ fn timeline_preview(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
 
     common::panel(p)
         .key("ov-timeline-panel")
-        .grow(1.0)
-        .min_w(0.0)
+        .w(316.0)
+        .shrink()
+        .h_full()
         .min_h(0.0)
         .padding(24.0)
         .gap(16.0)
@@ -658,24 +675,26 @@ fn preview_row(
     s: &State,
 ) -> El {
     let id = r.id;
-    let mut line = row()
+    let mut entry = col()
         .key(format!("ov-log-{id}"))
         .w_full()
-        .center_y()
-        .gap(10.0)
-        .padding(12.0)
+        .gap(3.0)
+        .padding(10.0)
         .radius(10.0)
         .hover_fill(p.surface_soft)
         .cursor(Cursor::Pointer)
         .on_press(move |s: &mut State| {
             s.expanded_id = Some(id);
             s.switch_view(View::Timeline);
-        })
+        });
+    let mut line = row()
+        .w_full()
+        .center_y()
+        .gap(8.0)
         .child(
             text(common::clock(r.start_time))
-                .font(common::style(13.0, 600.0))
+                .font(common::style(12.5, 600.0))
                 .color(p.ink_muted)
-                .w(50.0)
                 .shrink(),
         );
 
@@ -693,14 +712,14 @@ fn preview_row(
                     .font(common::style(13.0, 600.0))
                     .color(p.ink_muted)
                     .grow(1.0)
+                    .min_w(0.0)
                     .truncate(),
             );
         if let Some(dur) = r.duration {
             line = line.child(
                 text(format_duration_lang(lang, Some(dur.max(0))))
-                    .font(common::style(12.5, 600.0))
+                    .font(common::style(12.0, 600.0))
                     .color(p.ink_muted)
-                    .w(68.0)
                     .shrink(),
             );
         }
@@ -711,24 +730,28 @@ fn preview_row(
             .child(el().size(8.0, 8.0).radius(4.0).fill(color).shrink())
             .child(
                 text(r.app_label())
-                    .font(common::style(14.0, 700.0))
+                    .font(common::style(13.5, 700.0))
                     .color(p.ink)
-                    .shrink(),
-            )
-            .child(
-                text(r.window_title.clone())
-                    .font(common::style(13.5, 500.0))
-                    .color(p.ink_muted)
                     .grow(1.0)
+                    .min_w(0.0)
                     .truncate(),
             )
             .child(
                 text(format_duration_lang(lang, Some(secs)))
-                    .font(common::style(13.0, 600.0))
+                    .font(common::style(12.0, 600.0))
                     .color(p.ink_muted)
-                    .w(72.0)
                     .shrink(),
             );
     }
-    line
+    entry = entry.child(line);
+    if !r.is_system() && !r.window_title.is_empty() {
+        entry = entry.child(
+            text(r.window_title.clone())
+                .font(common::style(12.0, 500.0))
+                .color(p.ink_muted)
+                .w_full()
+                .truncate(),
+        );
+    }
+    entry
 }

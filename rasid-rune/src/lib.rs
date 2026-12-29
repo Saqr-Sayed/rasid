@@ -1150,6 +1150,29 @@ mod tests {
     }
 
     #[test]
+    fn overview_puts_vertical_timeline_left_and_breakdown_below_chart() {
+        for scene in [scene_overview as fn(&mut State), scene_english] {
+            let mut state = State::default();
+            scene(&mut state);
+            let mut rt = Runtime::new(
+                state,
+                ui::view,
+                (1400.0, 900.0),
+                Env { system_dark: false, scale: 1.0 },
+            );
+            rt.frame(0.0);
+            assert!(rt.duplicate_keys().is_empty());
+            let (tx, _) = rt.find("ov-timeline-panel").expect("vertical timeline column");
+            let (mx, _) = rt.find("overview-main").expect("main column");
+            let (_, cy) = rt.find("overview-card").expect("chart card");
+            let (_, gy) = rt.find("overview-gauge").expect("breakdown card");
+            assert!(tx < mx, "timeline column should be physically left: timeline={tx} main={mx}");
+            assert!(gy > cy, "breakdown should sit below chart: chart={cy} gauge={gy}");
+            assert!(rt.find("ov-timeline-scroll").is_some());
+        }
+    }
+
+    #[test]
     fn overview_preview_lists_newest_activity_first() {
         let mut state = State::default();
         scene_overview(&mut state);
