@@ -6,6 +6,8 @@ pub mod dbus_client;
 pub mod i18n;
 pub mod logic;
 pub mod theme;
+#[cfg(target_os = "linux")]
+mod linux_setup;
 mod tray;
 mod ui;
 #[cfg(target_os = "windows")]
@@ -879,6 +881,10 @@ pub fn run_app() {
     rune::set_app_id(APP_ID);
     let _ = rune::set_app_icon(include_bytes!("../assets/icon.png").as_slice());
     let _ = rune_notify::register(&rune_notify::Identity::new(APP_ID, "راصد"));
+    #[cfg(target_os = "linux")]
+    {
+        let _ = linux_setup::ensure_launch_setup();
+    }
     #[cfg(target_os = "windows")]
     win_platform::start();
     #[cfg(target_os = "macos")]

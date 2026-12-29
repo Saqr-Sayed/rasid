@@ -51,6 +51,8 @@
 
 يبني السكربت الملفين التنفيذيين للإصدار ويثبّتهما مع ملفات سطح المكتب في `~/.local`، ويكتب ملف التشغيل التلقائي وفق XDG (`~/.config/autostart/rasid.desktop`)، ويشغّل الخدمة للجلسة الحالية. كما يثبّت ملفات إضافة GNOME (ويفعّلها عند توفر `gnome-extensions`)، وعلى جلسات KDE/Plasma يثبّت سكربت `kwin-rasid` ويفعّله. لتحديث نسخة git قائمة نفّذ `./scripts/update.sh` (يسحب التغييرات ويعيد التثبيت ويعيد تشغيل الخدمة).
 
+عند أول تشغيل يقوم التطبيق أيضاً بتثبيت إضافة GNOME أو سكربت KWin المضمّنين وتفعيلها، وتشغيل `rasid-daemon` عند الحاجة، وتسجيل التشغيل التلقائي وفق XDG. على GNOME تُفعَّل الإضافة بعد تسجيل الخروج والدخول مجدداً، ويُظهر راصد إشعاراً يذكّرك بذلك.
+
 ويمكنك البناء والتثبيت يدوياً أيضاً:
 
 ```sh
@@ -73,7 +75,7 @@ cp -r packaging/icons/hicolor/* ~/.local/share/icons/hicolor/
 | XFCE وCinnamon وMATE وPlasma/X11 | خاصية X11 ‏`_NET_ACTIVE_WINDOW` |
 | COSMIC | يعود إلى X11 عند توفر XWayland، وإلا يبقى في وضع الخمول |
 
-ثبّت إضافة GNOME يدوياً عبر `cp -r packaging/rasid@saqr ~/.local/share/gnome-shell/extensions/ && gnome-extensions enable rasid@saqr` (واخرج من الجلسة ثم ادخل إن لم تُحمَّل الإضافة فوراً). على KDE انسخ `packaging/kwin-rasid` إلى `~/.local/share/kwin/scripts/kwin-rasid` وفعّل `kwin-rasid` من إعدادات النظام ← إدارة النوافذ ← سكربتات KWin. شغّل **راصد** من قائمة التطبيقات أو نفّذ `rasid-rune`.
+إعداد الخلفيات يدوياً (اختياري؛ يقوم التطبيق بذلك تلقائياً عند التشغيل): ثبّت إضافة GNOME عبر `cp -r packaging/rasid@saqr ~/.local/share/gnome-shell/extensions/ && gnome-extensions enable rasid@saqr` (واخرج من الجلسة ثم ادخل إن لم تُحمَّل الإضافة فوراً). على KDE انسخ `packaging/kwin-rasid` إلى `~/.local/share/kwin/scripts/kwin-rasid` وفعّل `kwin-rasid` من إعدادات النظام ← إدارة النوافذ ← سكربتات KWin. شغّل **راصد** من قائمة التطبيقات أو نفّذ `rasid-rune`.
 
 تستخدم أيقونة الصينية StatusNotifierItem عبر D-Bus وتعمل على KDE وXFCE وCinnamon وMATE والأشرطة التي تدعم StatusNotifier مثل Waybar؛ أما GNOME فيحتاج إلى إضافة AppIndicator/KStatusNotifierItem لإظهارها. إغلاق النافذة يخفي راصد في الصينية؛ وإن لم تتوفر صينية فإن تشغيل `rasid-rune` مرة أخرى يعيد النافذة الحالية. استخدم **التشغيل عند تسجيل الدخول** من الإعدادات (أو `rasid-daemon --install` / `--uninstall`) لتبديل ملف التشغيل التلقائي وفق XDG. ووحدة `packaging/rasid.service` لنظام systemd بديل للأنظمة التي لا تدعم التشغيل التلقائي وفق XDG (`After=default.target` و`WantedBy=default.target`)؛ لا تفعّل الوحدة وملف التشغيل التلقائي معاً.
 
@@ -105,7 +107,7 @@ cargo build --release -p rasid-rune
 ```sh
 cargo install --git https://github.com/anomalyco/rune --rev fe9b5cfd5409a32d66958d3ecad4645197ae2c75 rune-cli
 rune bundle -p rasid-rune --bin rasid-rune --name راصد --id com.saqr.rasid \
-  --version 1.0.0 --icon rasid-rune/assets/icon.png --min-macos 13.0 \
+  --version 2.0.0 --icon rasid-rune/assets/icon.png --min-macos 13.0 \
   --usage NSAppleEventsUsageDescription="يقرأ راصد اسم المقطع الحالي من Music وSpotify." \
   --format app --sign-identity - --out-dir target/bundle
 ```

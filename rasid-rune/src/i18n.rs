@@ -93,6 +93,14 @@ pub fn t(lang: Lang, key: &str) -> String {
         "category.listening" => {
             return if lang == Lang::Ar { "استماع" } else { "Listening" }.to_string()
         }
+        "setup.gnome_relogin" => {
+            return if lang == Lang::Ar {
+                "أُضيفت إضافة GNOME. سجّل الخروج ثم الدخول مجدداً لتفعيل تتبّع النوافذ."
+            } else {
+                "The GNOME extension is installed. Log out and sign back in to activate window tracking."
+            }
+            .to_string()
+        }
         _ => {}
     }
     table(lang).get(key).cloned().unwrap_or_else(|| key.to_string())

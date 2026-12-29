@@ -29,12 +29,36 @@ Every release is tagged `v1`, `v2`, … and should ship:
 | `rasid-<tag>-linux-x86_64-gnome-extension.zip` | zip of `packaging/rasid@saqr` |
 | `rasid-<tag>-linux-x86_64-icons.tar.gz` | `tar czf … -C packaging icons com.saqr.rasid.desktop` |
 
+## Automated releases (GitHub Actions)
+
+The `Release` workflow (`.github/workflows/release.yml`) builds and publishes
+release assets on GitHub-hosted runners: Linux (`ubuntu-latest`), Windows
+(`windows-latest`), and macOS (`macos-latest`). It uploads the same Linux assets
+listed in the table above, `rasid-<tag>-windows-x86_64.exe`, and an unsigned
+`rasid-<tag>-macos-<arch>.zip` app bundle.
+
+Publish a release by pushing a version tag, for example:
+
+```sh
+git tag v2
+git push origin v2
+```
+
+You can also run the **Release** workflow manually from the Actions tab with an
+existing tag. The workflow creates the release with auto-generated notes, or
+updates the title and uploads/replaces assets if the release already exists.
+
 ### Install (user-level, no root)
 
 The supported path is `./scripts/install.sh` (all Linux desktops; it also
 installs KDE's KWin script on KDE/Plasma sessions and the GNOME extension files);
 for an existing checkout, `./scripts/update.sh` pulls, reinstalls, and restarts
 the daemon. Manual steps remain:
+
+On Linux, the Rune app also performs this setup automatically on first launch:
+it installs and enables the bundled GNOME extension or KDE KWin script, starts
+`rasid-daemon`, registers the XDG autostart entry, and on GNOME posts a
+notification asking the user to log out and back in to activate the extension.
 
 1. Copy binaries:
    ```sh
@@ -58,7 +82,7 @@ the daemon. Manual steps remain:
    both. The daemon serves `com.saqr.rasid.Daemon` and `com.saqr.rasid` (the
    frontend probes both) and receives KDE active-window pushes on
    `com.saqr.rasid.Daemon` at `/com/saqr/rasid/WindowSource`.
-4. Window tracking backend by desktop:
+4. Window tracking backend by desktop (manual fallback; the app does this automatically on first launch):
    - GNOME: install `~/.local/share/gnome-shell/extensions/rasid@saqr/` from
      `packaging/rasid@saqr` and run `gnome-extensions enable rasid@saqr`.
    - KDE Plasma: install `packaging/kwin-rasid` to
@@ -119,7 +143,7 @@ Build and bundle locally (ad-hoc signed `.app`):
 
 ```bash
 rune bundle -p rasid-rune --bin rasid-rune --name راصد --id com.saqr.rasid \
-  --version 1.0.0 --icon rasid-rune/assets/icon.png --min-macos 13.0 \
+  --version 2.0.0 --icon rasid-rune/assets/icon.png --min-macos 13.0 \
   --usage NSAppleEventsUsageDescription="Rasid reads the current track name from Music and Spotify." \
   --format app --sign-identity - --out-dir target/bundle
 ```

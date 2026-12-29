@@ -1,0 +1,171 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+      - "V*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to build (e.g. v2)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
+      - name: Install system dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1 libxkbcommon-dev libwayland-dev mold
+      - name: Resolve tag
+        id: tag
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build
+        run: cargo build --release -p rasid-rune -p rasid-daemon
+      - name: Package Linux assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.tag.outputs.tag }}"
+          WORKSPACE="$GITHUB_WORKSPACE"
+          mkdir -p dist
+          cp target/release/rasid-rune "dist/rasid-${TAG}-linux-x86_64"
+          tar czf "dist/rasid-${TAG}-linux-x86_64-daemon.tar.gz" \
+            -C target/release rasid-daemon \
+            -C "$WORKSPACE/packaging" rasid.service kwin-rasid
+          (cd packaging && zip -qr "../dist/rasid-${TAG}-linux-x86_64-gnome-extension.zip" rasid@saqr)
+          tar czf "dist/rasid-${TAG}-linux-x86_64-icons.tar.gz" -C packaging icons com.saqr.rasid.desktop
+          ls -lh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-assets
+          path: dist/*
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
+      - name: Resolve tag
+        id: tag
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build
+        run: cargo build --release -p rasid-rune
+      - name: Package Windows asset
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.tag.outputs.tag }}"
+          mkdir -p dist
+          cp target/release/rasid-rune.exe "dist/rasid-${TAG}-windows-x86_64.exe"
+          ls -lh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-assets
+          path: dist/*
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
+      - name: Resolve tag
+        id: tag
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install rune-cli
+        run: cargo install --git https://github.com/anomalyco/rune --rev fe9b5cfd5409a32d66958d3ecad4645197ae2c75 rune-cli
+      - name: Bundle macOS app
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(grep -m1 '^version' rasid-rune/Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
+          rune bundle -p rasid-rune --bin rasid-rune --name "راصد" --id com.saqr.rasid \
+            --version "$VERSION" --icon rasid-rune/assets/icon.png --min-macos 13.0 \
+            --usage NSAppleEventsUsageDescription="Rasid reads the current track name from Music and Spotify." \
+            --format app --sign-identity - --out-dir target/bundle
+      - name: Package macOS asset
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.tag.outputs.tag }}"
+          ARCH="$(uname -m)"
+          if [ "$ARCH" = "arm64" ]; then ARCH="aarch64"; fi
+          mkdir -p dist
+          ditto -c -k --sequesterRsrc --keepParent "target/bundle/راصد.app" "dist/rasid-${TAG}-macos-${ARCH}.zip"
+          ls -lh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-assets
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    needs: [linux, windows, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Resolve tag
+        id: tag
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Create or update release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          TITLE="Rasid V${TAG#[vV]}"
+          ls -lh dist
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TITLE"
+            gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TITLE" --generate-notes
+          fi

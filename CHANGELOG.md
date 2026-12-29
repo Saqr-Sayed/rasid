@@ -10,6 +10,7 @@ All notable changes to Rasid, per release (tags `v1`, `v2`, …).
 - Remove the Tauri/Vue frontend and the GTK prototype; the Rune app is the sole desktop frontend.
 - Multi-platform releases: Windows 10/11 and macOS 13+ join Linux, with an in-process tracker and tray/menu-bar icon on Windows/macOS and the background daemon on Linux.
 - Linux desktop environment support: GNOME Shell extension, KDE KWin script (`kwin-rasid`), Hyprland, Sway, X11 (XFCE/Cinnamon/MATE/Plasma X11), COSMIC via X11/idle fallback, XDG autostart (`rasid-daemon --install/--uninstall`), and StatusNotifierItem tray on all desktops.
+- Linux first-launch self-setup in the app: bundled GNOME extension / KDE KWin script install+enable, daemon start, XDG autostart registration, and a notification asking GNOME users to log out and back in to activate the extension. Version 2.0.0.
 - Add declarative overview, calmer settings layouts, and background refresh
   optimisations.
 - Add a weekly **Insights** view (comparison with last week, top app/site/

@@ -51,6 +51,8 @@ You need Rust 1.99.1 (pinned in `rust-toolchain.toml`), `libxkbcommon0`, `libway
 
 The script builds the release binaries, installs them and the desktop assets into `~/.local`, writes the XDG autostart entry (`~/.config/autostart/rasid.desktop`), and starts the daemon for the current session. It installs the GNOME extension files (and enables the extension when `gnome-extensions` is available) and, on KDE/Plasma sessions, installs and enables the `kwin-rasid` KWin script. To update an existing git checkout, run `./scripts/update.sh` (pulls, reinstalls, and restarts the daemon).
 
+On first launch, `rasid-rune` also self-installs the bundled GNOME extension or KDE KWin script, enables it, starts `rasid-daemon` if needed, and registers the XDG autostart entry. On GNOME, the extension becomes active after you log out and sign back in; Rasid posts a notification reminding you.
+
 You can also build and install manually:
 
 ```sh
@@ -73,7 +75,7 @@ Window tracking probes the backends and uses the first working one for your sess
 | XFCE, Cinnamon, MATE, Plasma/X11 | X11 `_NET_ACTIVE_WINDOW` |
 | COSMIC | Falls back to X11 when XWayland is available, otherwise idle |
 
-Install the GNOME extension manually with `cp -r packaging/rasid@saqr ~/.local/share/gnome-shell/extensions/ && gnome-extensions enable rasid@saqr` (log out and back in if GNOME does not load it immediately). On KDE, copy `packaging/kwin-rasid` to `~/.local/share/kwin/scripts/kwin-rasid` and enable `kwin-rasid` in System Settings → Window Management → KWin Scripts. Launch **راصد** from your app grid, or run `rasid-rune`.
+Manual backend setup (optional; the app does this automatically on launch): install the GNOME extension with `cp -r packaging/rasid@saqr ~/.local/share/gnome-shell/extensions/ && gnome-extensions enable rasid@saqr` (log out and back in if GNOME does not load it immediately). On KDE, copy `packaging/kwin-rasid` to `~/.local/share/kwin/scripts/kwin-rasid` and enable `kwin-rasid` in System Settings → Window Management → KWin Scripts. Launch **راصد** from your app grid, or run `rasid-rune`.
 
 The tray icon uses StatusNotifierItem over D-Bus and works on KDE, XFCE, Cinnamon, MATE, and StatusNotifier-aware bars such as Waybar; GNOME needs an AppIndicator/KStatusNotifierItem extension to show it. Closing the window hides Rasid to the tray; if no tray host is available, launching `rasid-rune` again brings the existing window back. Use **Launch at login** in Settings (or `rasid-daemon --install` / `--uninstall`) to toggle the XDG autostart entry. The `packaging/rasid.service` systemd user unit is a fallback for systems without XDG autostart (`After=default.target`, `WantedBy=default.target`); do not enable both it and the autostart entry at once.
 
@@ -105,7 +107,7 @@ You need Rust 1.99.1 (pinned in `rust-toolchain.toml`) and Xcode Command Line To
 ```sh
 cargo install --git https://github.com/anomalyco/rune --rev fe9b5cfd5409a32d66958d3ecad4645197ae2c75 rune-cli
 rune bundle -p rasid-rune --bin rasid-rune --name راصد --id com.saqr.rasid \
-  --version 1.0.0 --icon rasid-rune/assets/icon.png --min-macos 13.0 \
+  --version 2.0.0 --icon rasid-rune/assets/icon.png --min-macos 13.0 \
   --usage NSAppleEventsUsageDescription="Rasid reads the current track name from Music and Spotify." \
   --format app --sign-identity - --out-dir target/bundle
 ```

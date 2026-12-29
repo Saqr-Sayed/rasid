@@ -53,11 +53,14 @@ cargo test -p rasid-rune
 Linux runtime libraries for the window: `libxkbcommon0`, `libwayland-client0`
 (plus a Vulkan driver or the CPU fallback). The tray uses StatusNotifierItem over
 D-Bus (no appindicator library); GNOME needs an AppIndicator/KStatusNotifierItem
-extension to display it. On Linux, install and run the daemon with
-`./scripts/install.sh` (see the root README); it owns window/media/session
-tracking and the XDG autostart entry. Desktop window backends: GNOME Shell
-extension, KDE KWin script, Hyprland socket, Sway `$SWAYSOCK`, X11
-`_NET_ACTIVE_WINDOW` (XFCE/Cinnamon/MATE/Plasma X11), COSMIC fallback to X11/idle.
+extension to display it. On Linux, launching the app self-installs the bundled
+GNOME extension or KDE KWin script, starts `rasid-daemon`, and registers XDG
+autostart; on GNOME first activation needs one logout/login and the app posts a
+notification. `./scripts/install.sh` remains available for a full install (see
+root README); the daemon owns window/media/session tracking and the XDG
+autostart entry. Desktop window backends: GNOME Shell extension, KDE KWin
+script, Hyprland socket, Sway `$SWAYSOCK`, X11 `_NET_ACTIVE_WINDOW`
+(XFCE/Cinnamon/MATE/Plasma X11), COSMIC fallback to X11/idle.
 
 On Windows 10/11, install the MSVC C++ build tools (Visual Studio Build Tools
 with the Desktop development with C++ workload), then build with
