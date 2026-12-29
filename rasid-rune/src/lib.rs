@@ -9,6 +9,10 @@ pub mod theme;
 mod ui;
 #[cfg(target_os = "windows")]
 mod win_platform;
+#[cfg(target_os = "macos")]
+mod mac_window;
+#[cfg(target_os = "macos")]
+mod mac_platform;
 
 use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -844,6 +848,11 @@ pub fn app() -> App<State> {
         .keep_running()
         .on_power(win_platform::on_power)
         .on_quit(win_platform::on_quit);
+    #[cfg(target_os = "macos")]
+    let app = app
+        .keep_running()
+        .on_power(mac_platform::on_power)
+        .on_quit(mac_platform::on_quit);
     let handle = app.handle();
     app.init(move || {
         let mut state = State::default();
@@ -861,7 +870,7 @@ pub fn app() -> App<State> {
 }
 
 pub fn run_app() {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     if !rune::single_instance(APP_ID) {
         return;
     }
@@ -870,10 +879,14 @@ pub fn run_app() {
     let _ = rune_notify::register(&rune_notify::Identity::new(APP_ID, "راصد"));
     #[cfg(target_os = "windows")]
     win_platform::start();
+    #[cfg(target_os = "macos")]
+    mac_platform::start();
     let app = app();
     let handle = app.handle();
     #[cfg(target_os = "windows")]
     let _tray = win_platform::spawn_tray(handle.clone());
+    #[cfg(target_os = "macos")]
+    let _tray = mac_platform::spawn_tray(handle.clone());
     rune_notify::on_click(move |click: rune_notify::Click| {
         if let Some(token) = click.activation_token() {
             handle.activate(token.to_string());
