@@ -12,6 +12,12 @@ fn usable(p: &Path) -> bool {
     !p.components().any(|c| matches!(c.as_os_str().to_str(), Some(".git" | "node_modules" | "target")))
 }
 
+fn parent_dir(path: &str) -> &str {
+    path.rsplit_once(|c: char| c == '/' || c == '\\')
+        .map(|(d, _)| d)
+        .unwrap_or(path)
+}
+
 fn rel_path(home: &Path, p: &Path) -> String {
     match p.strip_prefix(home) {
         Ok(rel) => rel.display().to_string(),
@@ -81,7 +87,7 @@ pub fn spawn_file_watcher(db: Arc<Db>, dirs: Vec<PathBuf>) {
                     1 => paths[0].clone(),
                     2 if kind == "file_renamed" => format!("{} -> {}", paths[0], paths[1]),
                     n => {
-                        let dir = paths[0].rsplit_once('/').map(|(d, _)| d).unwrap_or(&paths[0]);
+                        let dir = parent_dir(&paths[0]);
                         format!("{n} files in {dir}")
                     }
                 };
@@ -89,4 +95,16 @@ pub fn spawn_file_watcher(db: Arc<Db>, dirs: Vec<PathBuf>) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parent_dir_handles_posix_and_windows_separators() {
+        assert_eq!(parent_dir("Documents/a.txt"), "Documents");
+        assert_eq!(parent_dir("Documents\\a.txt"), "Documents");
+        assert_eq!(parent_dir("a.txt"), "a.txt");
+    }
 }

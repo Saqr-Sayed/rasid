@@ -12,7 +12,7 @@ const BROWSERS: &[&str] = &["firefox", "chrome", "chromium", "brave", "edge", "t
 const READERS: &[&str] = &["evince", "okular", "foliate", "xreader", "zathura", "calibre"];
 const DOC_EXTS: &[&str] = &[".pdf", ".epub", ".djvu", ".mobi", ".azw3", ".txt", ".md"];
 const GAME_APPS: &[&str] = &["steam", "lutris", "heroic", "wine", "games"];
-const PROD_APPS: &[&str] = &["ptyxis", "gnome-terminal", "konsole", "alacritty", "kitty",
+const PROD_APPS: &[&str] = &["ptyxis", "gnome-terminal", "windowsterminal", "konsole", "alacritty", "kitty",
     "code", "codium", "cursor", "gedit", "gnome-text-editor", "emacs", "vim", "neovim",
     "libreoffice", "onlyoffice", "jetbrains", "idea", "obsidian"];
 const MEDIA_SITES: &[&str] = &["youtube", "netflix", "shahid", "twitch", "tiktok", "vimeo",
@@ -35,6 +35,11 @@ const BUILTIN_NAMES: &[(&str, &str)] = &[
     ("org.gnome.TextEditor.desktop", "المحرر النصي"),
     ("gedit", "المحرر النصي"),
     ("code.desktop", "محرر الأكواد"),
+    ("code.exe", "محرر الأكواد"),
+    ("msedge", "إيدج"),
+    ("explorer", "الملفات"),
+    ("windowsterminal", "الطرفية"),
+    ("notepad.exe", "المفكرة"),
     ("com.valvesoftware.Steam.desktop", "ستيم"),
     ("steam.desktop", "ستيم"),
     ("org.gnome.Evince.desktop", "قارئ المستندات"),
@@ -88,7 +93,7 @@ fn is_app(app: &str, list: &[&str]) -> bool {
     list.iter().any(|x| a.contains(x))
 }
 
-const FILE_MANAGERS: &[&str] = &["nautilus", "nemo", "thunar", "dolphin"];
+const FILE_MANAGERS: &[&str] = &["nautilus", "nemo", "thunar", "dolphin", "explorer"];
 
 /// مدير ملفات؟ الأسماء المجردة فقط — الاحتواء is_app يغطي المعرفات الكاملة
 /// ("nautilus" ⊂ "org.gnome.nautilus.desktop").
@@ -190,6 +195,18 @@ fn trim_bidi(s: &str) -> &str {
                     '\u{202D}', '\u{202E}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}'])
 }
 
+fn windows_browser_suffix(title: &str) -> Option<String> {
+    const SUFFIXES: &[&str] = &[
+        " - Google Chrome", " - Microsoft Edge", " - Mozilla Firefox",
+        " - Brave Browser", " - Chromium", " - Firefox", " - Chrome",
+        " - Edge", " - Brave",
+    ];
+    let lower = title.to_lowercase();
+    SUFFIXES.iter()
+        .find(|s| lower.ends_with(&s.to_lowercase()))
+        .map(|s| title[title.len() - s.len()..].to_string())
+}
+
 /// `عنوان - يوتيوب — Mozilla Firefox` → (site="YouTube", title="عنوان")
 fn parse_browser_title(app: &str, title: &str) -> (String, String) {
     let suffix = BROWSERS.iter()
@@ -203,6 +220,7 @@ fn parse_browser_title(app: &str, title: &str) -> (String, String) {
                 if BROWSERS.iter().any(|b| first.to_lowercase().contains(b)) { Some(title[i..].to_string()) } else { None }
             })
         })
+        .or_else(|| windows_browser_suffix(title))
         .map(|s| s.to_string());
     let stripped = match suffix {
         Some(s) => title[..title.len() - s.len()].trim().to_string(),
@@ -545,5 +563,35 @@ mod tests {
     fn doc_ext_not_blocked_by_guard() {
         let e = enrich("com.github.johnfactotum.Foliate.desktop", "كتاب.pdf");
         assert_eq!(e.media_kind, "reading", "الامتداد غير مشروط بالحارس");
+    }
+
+    #[test]
+    fn windows_builtin_names() {
+        assert_eq!(builtin_name("msedge.exe").unwrap(), "إيدج");
+        assert_eq!(builtin_name("explorer.exe").unwrap(), "الملفات");
+        assert_eq!(builtin_name("WindowsTerminal.exe").unwrap(), "الطرفية");
+    }
+
+    #[test]
+    fn windows_file_manager_and_terminal() {
+        assert!(is_file_manager("explorer.exe"));
+        assert_eq!(enrich("WindowsTerminal.exe", "PowerShell").category, "productivity");
+    }
+
+    #[test]
+    fn windows_browser_titles_strip_hyphen_suffix() {
+        let e = enrich("msedge.exe", "YouTube - Microsoft Edge");
+        assert_eq!(e.site, "YouTube");
+        assert_eq!(e.title_cleaned(), "");
+        assert_eq!(e.category, "media");
+
+        let e = enrich("chrome.exe", "GitHub - Google Chrome");
+        assert_eq!(e.site, "GitHub");
+        assert_eq!(e.category, "browsing");
+
+        let e = enrich("chrome.exe", "My Video - YouTube - Google Chrome");
+        assert_eq!(e.site, "YouTube");
+        assert_eq!(e.title_cleaned(), "My Video");
+        assert_eq!(e.category, "media");
     }
 }
