@@ -24,18 +24,23 @@ Every release is tagged `v1`, `v2`, … and should ship:
 
 | Asset | Source |
 |-------|--------|
-| `rasid-<tag>-linux-x86_64` | `target/release/rasid-rune` (renamed) |
-| `rasid-<tag>-linux-x86_64-daemon.tar.gz` | `tar czf … -C target/release rasid-daemon -C packaging rasid.service kwin-rasid` |
-| `rasid-<tag>-linux-x86_64-gnome-extension.zip` | zip of `packaging/rasid@saqr` |
-| `rasid-<tag>-linux-x86_64-icons.tar.gz` | `tar czf … -C packaging icons com.saqr.rasid.desktop` |
+| `rasid-<tag>-linux-x86_64.tar.gz` | single archive with `rasid-rune` and `rasid-daemon`, `com.saqr.rasid.desktop`, `icons/`, and `rasid.service` |
+
+The Linux archive contains `rasid-rune`, `rasid-daemon`, `com.saqr.rasid.desktop`,
+`icons/`, and `rasid.service`. Extract it, keep `rasid-rune` and `rasid-daemon`
+together in the same directory, and launch `./rasid-rune`; the app installs the
+bundled GNOME extension or KDE KWin script, starts the daemon, and registers XDG
+autostart on first launch.
 
 ## Automated releases (GitHub Actions)
 
 The `Release` workflow (`.github/workflows/release.yml`) builds and publishes
 release assets on GitHub-hosted runners: Linux (`ubuntu-latest`), Windows
-(`windows-latest`), and macOS (`macos-latest`). It uploads the same Linux assets
-listed in the table above, `rasid-<tag>-windows-x86_64.exe`, and an unsigned
-`rasid-<tag>-macos-<arch>.zip` app bundle.
+(`windows-latest`), and macOS (`macos-latest`). It uploads the unified Linux
+archive listed in the table above, `rasid-<tag>-windows-x86_64.exe`, and an
+unsigned `rasid-<tag>-macos-<arch>.zip` app bundle. The GNOME extension and KDE
+KWin script are embedded in `rasid-rune`, so no separate extension archive is
+needed.
 
 Publish a release by pushing a version tag, for example:
 
@@ -45,8 +50,11 @@ git push origin v2
 ```
 
 You can also run the **Release** workflow manually from the Actions tab with an
-existing tag. The workflow creates the release with auto-generated notes, or
-updates the title and uploads/replaces assets if the release already exists.
+existing tag. Release notes come from `docs/release-notes/<tag>.md` (for example
+`docs/release-notes/v2.md`) via `--notes-file` when creating or updating a
+release; the workflow does not use auto-generated contributor lists. Updating an
+existing release refreshes its title and notes, removes legacy split Linux
+assets, and uploads the current assets.
 
 ### Install (user-level, no root)
 

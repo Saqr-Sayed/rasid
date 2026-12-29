@@ -45,12 +45,15 @@ jobs:
           TAG="${{ steps.tag.outputs.tag }}"
           WORKSPACE="$GITHUB_WORKSPACE"
           mkdir -p dist
-          cp target/release/rasid-rune "dist/rasid-${TAG}-linux-x86_64"
-          tar czf "dist/rasid-${TAG}-linux-x86_64-daemon.tar.gz" \
-            -C target/release rasid-daemon \
-            -C "$WORKSPACE/packaging" rasid.service kwin-rasid
-          (cd packaging && zip -qr "../dist/rasid-${TAG}-linux-x86_64-gnome-extension.zip" rasid@saqr)
-          tar czf "dist/rasid-${TAG}-linux-x86_64-icons.tar.gz" -C packaging icons com.saqr.rasid.desktop
+          STAGE="dist/rasid-${TAG}-linux-x86_64"
+          mkdir -p "$STAGE/icons"
+          cp target/release/rasid-rune "$STAGE/rasid-rune"
+          cp target/release/rasid-daemon "$STAGE/rasid-daemon"
+          cp "$WORKSPACE/packaging/com.saqr.rasid.desktop" "$STAGE/"
+          cp "$WORKSPACE/packaging/rasid.service" "$STAGE/"
+          cp -r "$WORKSPACE/packaging/icons/." "$STAGE/icons/"
+          tar czf "dist/rasid-${TAG}-linux-x86_64.tar.gz" -C dist "rasid-${TAG}-linux-x86_64"
+          rm -rf "$STAGE"
           ls -lh dist
       - uses: actions/upload-artifact@v4
         with:
@@ -141,6 +144,7 @@ jobs:
     needs: [linux, windows, macos]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -162,10 +166,23 @@ jobs:
         run: |
           set -euo pipefail
           TITLE="Rasid V${TAG#[vV]}"
+          NOTES="docs/release-notes/${TAG}.md"
+          if [ -f "$NOTES" ]; then
+            NOTE_ARGS=(--notes-file "$NOTES")
+          else
+            NOTE_ARGS=(--notes "Rasid ${TAG} release")
+          fi
           ls -lh dist
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TITLE"
+            for asset in \
+              "rasid-${TAG}-linux-x86_64" \
+              "rasid-${TAG}-linux-x86_64-daemon.tar.gz" \
+              "rasid-${TAG}-linux-x86_64-gnome-extension.zip" \
+              "rasid-${TAG}-linux-x86_64-icons.tar.gz"; do
+              gh release delete-asset "$TAG" "$asset" --repo "$GITHUB_REPOSITORY" --yes >/dev/null 2>&1 || true
+            done
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TITLE" "${NOTE_ARGS[@]}"
             gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TITLE" --generate-notes
+            gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TITLE" "${NOTE_ARGS[@]}"
           fi
