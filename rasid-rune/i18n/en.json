@@ -356,5 +356,7 @@
   "settings.data.toLabel": "To",
   "settings.data.jsonPathLabel": "JSON file",
   "settings.data.restorePathLabel": "Backup file",
-  "settings.data.browse": "Browse"
+  "settings.data.browse": "Browse",
+  "tray.open": "Show Rasid",
+  "tray.quit": "Quit Rasid"
 }

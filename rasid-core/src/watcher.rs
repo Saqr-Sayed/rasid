@@ -13,7 +13,7 @@ fn usable(p: &Path) -> bool {
 }
 
 fn parent_dir(path: &str) -> &str {
-    path.rsplit_once(|c: char| c == '/' || c == '\\')
+    path.rsplit_once(['/', '\\'])
         .map(|(d, _)| d)
         .unwrap_or(path)
 }

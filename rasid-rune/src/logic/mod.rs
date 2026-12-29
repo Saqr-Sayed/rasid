@@ -6,3 +6,4 @@ pub mod goals;
 pub mod insights;
 pub mod limits;
 pub mod overview;
+pub mod power;

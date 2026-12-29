@@ -356,5 +356,7 @@
   "settings.data.toLabel": "إلى تاريخ",
   "settings.data.jsonPathLabel": "ملف JSON",
   "settings.data.restorePathLabel": "ملف النسخة",
-  "settings.data.browse": "استعراض"
+  "settings.data.browse": "استعراض",
+  "tray.open": "إظهار راصد",
+  "tray.quit": "إغلاق راصد"
 }

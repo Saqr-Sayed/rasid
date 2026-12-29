@@ -7,6 +7,8 @@ pub mod i18n;
 pub mod logic;
 pub mod theme;
 mod ui;
+#[cfg(target_os = "windows")]
+mod win_platform;
 
 use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -837,6 +839,11 @@ pub fn app() -> App<State> {
         ..AppSpec::new("راصد", (1400.0, 900.0), State::default, ui::view)
     };
     let app = App::new(spec).strict_keys(true);
+    #[cfg(target_os = "windows")]
+    let app = app
+        .keep_running()
+        .on_power(win_platform::on_power)
+        .on_quit(win_platform::on_quit);
     let handle = app.handle();
     app.init(move || {
         let mut state = State::default();
@@ -854,11 +861,19 @@ pub fn app() -> App<State> {
 }
 
 pub fn run_app() {
+    #[cfg(target_os = "windows")]
+    if !rune::single_instance(APP_ID) {
+        return;
+    }
     rune::set_app_id(APP_ID);
     let _ = rune::set_app_icon(include_bytes!("../assets/icon.png").as_slice());
     let _ = rune_notify::register(&rune_notify::Identity::new(APP_ID, "راصد"));
+    #[cfg(target_os = "windows")]
+    win_platform::start();
     let app = app();
     let handle = app.handle();
+    #[cfg(target_os = "windows")]
+    let _tray = win_platform::spawn_tray(handle.clone());
     rune_notify::on_click(move |click: rune_notify::Click| {
         if let Some(token) = click.activation_token() {
             handle.activate(token.to_string());
