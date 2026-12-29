@@ -1,5 +1,9 @@
+use std::borrow::Cow;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+
 use chrono::{Datelike, Local, TimeZone};
-use rune::{Color, Cursor, El, LineCap, ScrollSpec, Shape, canvas, col, el, row, text};
+use rune::{Color, Cursor, El, GrowthSpec, LineCap, ScrollSpec, Shape, canvas, col, el, row, text};
 
 use super::common;
 use crate::data::TimelineRow;
@@ -598,6 +602,8 @@ fn chart(
         .child(axis)
 }
 
+const PREVIEW_ROW_ESTIMATE: f32 = 56.0;
+
 fn timeline_preview(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
     let count_label = tf(
         lang,
@@ -632,7 +638,12 @@ fn timeline_preview(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
                 .color(p.ink_muted),
         );
 
-    let mut body = col().w_full().gap(4.0).padding(2.0);
+    let mut body = col()
+        .key("ov-preview-list")
+        .w_full()
+        .gap(4.0)
+        .padding(2.0)
+        .growth(GrowthSpec::default());
     if s.snapshot.logs.is_empty() {
         body = body.child(
             text(t(lang, "timeline.empty.events"))
@@ -641,9 +652,23 @@ fn timeline_preview(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
                 .color(p.ink_muted)
                 .padding(12.0),
         );
-    }
-    for r in s.snapshot.logs.iter().take(5) {
-        body = body.child(preview_row(r, p, lang, dark, s.snapshot.now, s));
+    } else {
+        let mut hasher = DefaultHasher::new();
+        s.snapshot.logs.len().hash(&mut hasher);
+        for row in &s.snapshot.logs {
+            row.id.hash(&mut hasher);
+        }
+        let version = hasher.finish();
+        body = body
+            .virtual_rows(
+                s.snapshot.logs.len(),
+                PREVIEW_ROW_ESTIMATE,
+                |s: &State, i| Cow::Owned(format!("ov-log-{}", s.snapshot.logs[i].id)),
+                move |s: &State, i| {
+                    preview_row(&s.snapshot.logs[i], p, lang, dark, s.snapshot.now, s)
+                },
+            )
+            .virtual_rows_version(version);
     }
 
     common::panel(p)
@@ -676,7 +701,6 @@ fn preview_row(
 ) -> El {
     let id = r.id;
     let mut entry = col()
-        .key(format!("ov-log-{id}"))
         .w_full()
         .gap(3.0)
         .padding(10.0)

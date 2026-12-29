@@ -1192,11 +1192,48 @@ mod tests {
             })
             .collect();
         rows.sort_by(|a, b| a.0.total_cmp(&b.0));
-        assert_eq!(
-            rows.into_iter().map(|(_, id)| id).collect::<Vec<_>>(),
-            vec![8, 7, 6, 5, 4]
+        let ids: Vec<i64> = rows.into_iter().map(|(_, id)| id).collect();
+        assert!(ids.len() > 5, "more than five events fill the column: {ids:?}");
+        assert_eq!(ids.iter().take(6).copied().collect::<Vec<_>>(), vec![8, 7, 6, 5, 4, 3]);
+        assert!(rt.find("ov-log-3").is_some(), "sixth event is rendered");
+    }
+
+    #[test]
+    fn overview_preview_virtualizes_large_logs() {
+        let mut state = State::default();
+        scene_overview(&mut state);
+        let template = state.snapshot.logs[0].clone();
+        let base = template.start_time;
+        state.snapshot.logs = (0..5000)
+            .map(|i| {
+                let mut row = template.clone();
+                row.id = i + 1;
+                row.start_time = base - i * 60;
+                row
+            })
+            .collect();
+        let mut rt = Runtime::new(
+            state,
+            ui::view,
+            (1400.0, 900.0),
+            Env { system_dark: false, scale: 1.0 },
         );
-        assert!(rt.find("ov-log-1").is_none(), "oldest events are omitted");
+        rt.frame(0.0);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.duplicate_keys().is_empty());
+        let mounted = rt
+            .elements()
+            .into_iter()
+            .filter(|e| {
+                e.key.as_deref().is_some_and(|k| {
+                    k.starts_with("ov-log-") && k[7..].bytes().all(|b| b.is_ascii_digit())
+                })
+            })
+            .count();
+        assert!(mounted > 5, "visible preview rows fill the column");
+        assert!(mounted < 200, "only visible preview rows are mounted, got {mounted}");
+        assert!(rt.find("ov-log-1").is_some());
+        assert!(rt.find("ov-log-5000").is_none());
     }
 
     #[test]
