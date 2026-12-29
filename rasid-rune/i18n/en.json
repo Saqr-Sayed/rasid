@@ -349,5 +349,12 @@
   "settings.cancel": "Cancel",
   "analysis.total": "Total time",
   "insights.heat.less": "Less",
-  "insights.heat.more": "More"
+  "insights.heat.more": "More",
+  "settings.data.backupPathLabel": "Backup file",
+  "settings.data.exportPathLabel": "CSV file",
+  "settings.data.fromLabel": "From",
+  "settings.data.toLabel": "To",
+  "settings.data.jsonPathLabel": "JSON file",
+  "settings.data.restorePathLabel": "Backup file",
+  "settings.data.browse": "Browse"
 }

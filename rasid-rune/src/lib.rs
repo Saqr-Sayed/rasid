@@ -1677,6 +1677,93 @@ mod tests {
     }
 
     #[test]
+    fn data_fields_keep_visible_labels_after_typing() {
+        let mut state = State::default();
+        scene_settings(&mut state);
+        state.backup_path.replace_text("/tmp/my-backup.db");
+        let mut rt = Runtime::new(state, ui::view, (1400.0, 900.0), Env { system_dark: false, scale: 1.0 });
+        rt.frame(0.0);
+        click(&mut rt, "settings-tab-data");
+        for key in [
+            "data-backup-path-label",
+            "data-export-path-label",
+            "data-export-from-label",
+            "data-export-to-label",
+            "data-json-path-label",
+            "data-restore-path-label",
+        ] {
+            let label = rt
+                .elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing label {key}"));
+            assert!(label.text.as_deref().is_some_and(|t| !t.trim().is_empty()), "{key} is empty");
+        }
+        assert!(rt.duplicate_keys().is_empty());
+    }
+
+    #[test]
+    fn data_browse_buttons_open_native_dialogs_and_fill_paths() {
+        let mut state = State::default();
+        scene_settings(&mut state);
+        let mut rt = Runtime::new(state, ui::view, (1400.0, 900.0), Env { system_dark: false, scale: 1.0 });
+        rt.frame(0.0);
+        click(&mut rt, "settings-tab-data");
+        for key in [
+            "data-backup-browse",
+            "data-export-browse",
+            "data-json-browse",
+            "data-restore-browse",
+        ] {
+            assert!(rt.find(key).is_some(), "missing browse control {key}");
+        }
+        click(&mut rt, "data-backup-browse");
+        assert_eq!(
+            rt.file_dialog().map(|(kind, _)| kind),
+            Some(rune::FileDialogKind::Save)
+        );
+        rt.resolve_file_dialog(Some(std::path::PathBuf::from("/tmp/picked-backup.db"))).unwrap();
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.backup_path.text, "/tmp/picked-backup.db");
+
+        click(&mut rt, "data-export-browse");
+        assert_eq!(
+            rt.file_dialog().map(|(kind, _)| kind),
+            Some(rune::FileDialogKind::Save)
+        );
+        rt.resolve_file_dialog(Some(std::path::PathBuf::from("/tmp/picked-export.csv"))).unwrap();
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.export_path.text, "/tmp/picked-export.csv");
+
+        // Cancelling leaves the current path untouched.
+        click(&mut rt, "data-json-browse");
+        assert_eq!(
+            rt.file_dialog().map(|(kind, _)| kind),
+            Some(rune::FileDialogKind::Open)
+        );
+        rt.resolve_file_dialog(None).unwrap();
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.json_path.text.is_empty());
+
+        click(&mut rt, "data-json-browse");
+        rt.resolve_file_dialog(Some(std::path::PathBuf::from("/tmp/picked.json"))).unwrap();
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.json_path.text, "/tmp/picked.json");
+
+        rt.update(|_, tx| tx.scroll_key_to("data-restore-browse", 0.0));
+        rt.frame(1.0 / 60.0);
+        click(&mut rt, "data-restore-browse");
+        assert_eq!(
+            rt.file_dialog().map(|(kind, _)| kind),
+            Some(rune::FileDialogKind::Open)
+        );
+        rt.resolve_file_dialog(Some(std::path::PathBuf::from("/tmp/picked-restore.db"))).unwrap();
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.restore_path.text, "/tmp/picked-restore.db");
+        assert!(rt.duplicate_keys().is_empty());
+    }
+
+    #[test]
     fn destructive_settings_actions_require_confirmation() {
         let mut state = State::default();
         scene_settings(&mut state);

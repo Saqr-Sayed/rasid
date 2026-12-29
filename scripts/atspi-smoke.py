@@ -137,6 +137,32 @@ def main():
         assert not unnamed, f"unnamed controls in {label}: {unnamed}"
         print(f"view {label}: {len(nodes)} nodes, {len(interactive)} interactive, all named")
 
+    # Settings is split into tabs; each tab must expose only named controls.
+    current = find_app()
+    win = current.getChildAtIndex(0)
+    for tab_name in [
+        "عام",
+        "البيانات والنسخ الاحتياطي",
+        "الأهداف الأسبوعية",
+        "إدارة الفئات",
+        "التطبيقات والمواقع",
+    ]:
+        tab = find_button(win, tab_name)
+        assert tab is not None, f"missing settings tab: {tab_name}"
+        tab.queryAction().doAction(0)
+        time.sleep(0.5)
+        current = find_app()
+        win = current.getChildAtIndex(0)
+        nodes = all_nodes(win)
+        interactive = [n for n in nodes if n.getRoleName() in interactive_roles]
+        unnamed = [
+            n.getRoleName()
+            for n in interactive
+            if not (getattr(n, "name", "") or "").strip()
+        ]
+        assert not unnamed, f"unnamed controls in settings tab {tab_name}: {unnamed}"
+        print(f"settings tab {tab_name}: {len(nodes)} nodes, {len(interactive)} interactive, all named")
+
     find_button(win, "نظرة عامة").queryAction().doAction(0)
     print("AT_SPI_SMOKE_OK")
     return 0

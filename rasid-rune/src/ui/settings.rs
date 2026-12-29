@@ -1,4 +1,4 @@
-use rune::{Cursor, Direction, El, ScrollSpec, col, el, row, text, Tx};
+use rune::{Cursor, Direction, El, FileDialogOptions, ScrollSpec, col, el, row, text, Tx};
 
 use super::common;
 use crate::data::Command;
@@ -1435,23 +1435,90 @@ fn lists_section(s: &State, p: Palette, lang: Lang) -> El {
 }
 
 
+fn data_field(key: &str, label: String, field: El, p: Palette, grow: bool, width: Option<f32>) -> El {
+    let mut group = col()
+        .key(format!("{key}-group"))
+        .gap(4.0)
+        .min_w(0.0)
+        .child(
+            text(label)
+                .key(format!("{key}-label"))
+                .font(common::style(12.0, 700.0))
+                .color(p.ink_muted),
+        )
+        .child(field.w_full());
+    if grow {
+        group = group.grow(1.0).min_w(200.0);
+    }
+    if let Some(w) = width {
+        group = group.w(w).shrink();
+    }
+    group
+}
+
+fn dialog_options(title: String, current: &str, default_name: &str, filter: &str, ext: &str) -> FileDialogOptions {
+    let current = current.trim();
+    let path = std::path::Path::new(current);
+    let (directory, file_name) = if current.is_empty() {
+        (None, default_name.to_string())
+    } else if path.is_dir() {
+        (Some(path.to_path_buf()), default_name.to_string())
+    } else {
+        (
+            path.parent().filter(|p| !p.as_os_str().is_empty()).map(|p| p.to_path_buf()),
+            path.file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| default_name.to_string()),
+        )
+    };
+    FileDialogOptions {
+        title,
+        directory,
+        file_name: Some(file_name),
+        ..FileDialogOptions::default()
+    }
+    .filter(filter, &[ext])
+}
+
 fn data_section(s: &State, p: Palette, lang: Lang) -> El {
     let mut children = vec![];
+    let backup_field = common::field(&s.backup_path, p, 34.0)
+        .key("data-backup-path")
+        .dir(Direction::Ltr)
+        .label(t(lang, "settings.data.backupPlaceholder"))
+        .placeholder(t(lang, "settings.data.backupPlaceholder"), p.ink_muted)
+        .on_edit(|s: &mut State| &mut s.backup_path);
     let backup_row = row()
         .key("data-backup-row")
         .w_full()
         .flex_wrap()
-        .center_y()
+        .items_end()
         .gap(8.0)
+        .child(data_field(
+            "data-backup-path",
+            t(lang, "settings.data.backupPathLabel"),
+            backup_field,
+            p,
+            true,
+            None,
+        ))
         .child(
-            common::field(&s.backup_path, p, 34.0)
-                .key("data-backup-path")
-                .dir(Direction::Ltr)
-                .label(t(lang, "settings.data.backupPlaceholder"))
-                .placeholder(t(lang, "settings.data.backupPlaceholder"), p.ink_muted)
-                .on_edit(|s: &mut State| &mut s.backup_path)
-                .grow(1.0)
-                .min_w(220.0),
+            common::text_button("data-backup-browse", &t(lang, "settings.data.browse"), p, false)
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    let options = dialog_options(
+                        t(lang, "settings.data.backupPathLabel"),
+                        &s.backup_path.text,
+                        "rasid-backup.db",
+                        "Database",
+                        "db",
+                    );
+                    tx.save_file(options, |s: &mut State, result, tx| {
+                        if let Ok(Some(path)) = result {
+                            s.backup_path.replace_text(path.to_string_lossy().into_owned());
+                            tx.instant();
+                        }
+                    });
+                }),
         )
         .child(
             common::primary_button("data-backup", &t(lang, "settings.data.backup"), p)
@@ -1459,41 +1526,71 @@ fn data_section(s: &State, p: Palette, lang: Lang) -> El {
         );
     children.push(backup_row);
 
+    let export_field = common::field(&s.export_path, p, 34.0)
+        .key("data-export-path")
+        .dir(Direction::Ltr)
+        .label(t(lang, "settings.data.exportPlaceholder"))
+        .placeholder(t(lang, "settings.data.exportPlaceholder"), p.ink_muted)
+        .on_edit(|s: &mut State| &mut s.export_path);
+    let from_field = common::field(&s.export_from, p, 34.0)
+        .key("data-export-from")
+        .dir(Direction::Ltr)
+        .label(t(lang, "settings.data.fromPlaceholder"))
+        .placeholder(t(lang, "settings.data.fromPlaceholder"), p.ink_muted)
+        .on_edit(|s: &mut State| &mut s.export_from);
+    let to_field = common::field(&s.export_to, p, 34.0)
+        .key("data-export-to")
+        .dir(Direction::Ltr)
+        .label(t(lang, "settings.data.toPlaceholder"))
+        .placeholder(t(lang, "settings.data.toPlaceholder"), p.ink_muted)
+        .on_edit(|s: &mut State| &mut s.export_to);
     let export_row = row()
         .key("data-export-row")
         .w_full()
         .flex_wrap()
-        .center_y()
+        .items_end()
         .gap(8.0)
+        .child(data_field(
+            "data-export-path",
+            t(lang, "settings.data.exportPathLabel"),
+            export_field,
+            p,
+            true,
+            None,
+        ))
+        .child(data_field(
+            "data-export-from",
+            t(lang, "settings.data.fromLabel"),
+            from_field,
+            p,
+            false,
+            Some(144.0),
+        ))
+        .child(data_field(
+            "data-export-to",
+            t(lang, "settings.data.toLabel"),
+            to_field,
+            p,
+            false,
+            Some(144.0),
+        ))
         .child(
-            common::field(&s.export_path, p, 34.0)
-                .key("data-export-path")
-                .dir(Direction::Ltr)
-                .label(t(lang, "settings.data.exportPlaceholder"))
-                .placeholder(t(lang, "settings.data.exportPlaceholder"), p.ink_muted)
-                .on_edit(|s: &mut State| &mut s.export_path)
-                .grow(1.0)
-                .min_w(200.0),
-        )
-        .child(
-            common::field(&s.export_from, p, 34.0)
-                .key("data-export-from")
-                .dir(Direction::Ltr)
-                .label(t(lang, "settings.data.fromPlaceholder"))
-                .placeholder(t(lang, "settings.data.fromPlaceholder"), p.ink_muted)
-                .on_edit(|s: &mut State| &mut s.export_from)
-                .w(130.0)
-                .shrink(),
-        )
-        .child(
-            common::field(&s.export_to, p, 34.0)
-                .key("data-export-to")
-                .dir(Direction::Ltr)
-                .label(t(lang, "settings.data.toPlaceholder"))
-                .placeholder(t(lang, "settings.data.toPlaceholder"), p.ink_muted)
-                .on_edit(|s: &mut State| &mut s.export_to)
-                .w(130.0)
-                .shrink(),
+            common::text_button("data-export-browse", &t(lang, "settings.data.browse"), p, false)
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    let options = dialog_options(
+                        t(lang, "settings.data.exportPathLabel"),
+                        &s.export_path.text,
+                        "rasid-export.csv",
+                        "CSV",
+                        "csv",
+                    );
+                    tx.save_file(options, |s: &mut State, result, tx| {
+                        if let Ok(Some(path)) = result {
+                            s.export_path.replace_text(path.to_string_lossy().into_owned());
+                            tx.instant();
+                        }
+                    });
+                }),
         )
         .child(
             common::text_button("data-export", &t(lang, "settings.data.export"), p, false)
@@ -1508,21 +1605,43 @@ fn data_section(s: &State, p: Palette, lang: Lang) -> El {
             .wrap(),
     );
 
+    let json_field = common::field(&s.json_path, p, 34.0)
+        .key("data-json-path")
+        .dir(Direction::Ltr)
+        .label(t(lang, "settings.data.jsonPlaceholder"))
+        .placeholder(t(lang, "settings.data.jsonPlaceholder"), p.ink_muted)
+        .on_edit(|s: &mut State| &mut s.json_path);
     let json_row = row()
         .key("data-json-row")
         .w_full()
         .flex_wrap()
-        .center_y()
+        .items_end()
         .gap(8.0)
+        .child(data_field(
+            "data-json-path",
+            t(lang, "settings.data.jsonPathLabel"),
+            json_field,
+            p,
+            true,
+            None,
+        ))
         .child(
-            common::field(&s.json_path, p, 34.0)
-                .key("data-json-path")
-                .dir(Direction::Ltr)
-                .label(t(lang, "settings.data.jsonPlaceholder"))
-                .placeholder(t(lang, "settings.data.jsonPlaceholder"), p.ink_muted)
-                .on_edit(|s: &mut State| &mut s.json_path)
-                .grow(1.0)
-                .min_w(220.0),
+            common::text_button("data-json-browse", &t(lang, "settings.data.browse"), p, false)
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    let options = dialog_options(
+                        t(lang, "settings.data.jsonPathLabel"),
+                        &s.json_path.text,
+                        "rasid-backup.json",
+                        "JSON",
+                        "json",
+                    );
+                    tx.open_file(options, |s: &mut State, result, tx| {
+                        if let Ok(Some(path)) = result {
+                            s.json_path.replace_text(path.to_string_lossy().into_owned());
+                            tx.instant();
+                        }
+                    });
+                }),
         )
         .child(
             common::text_button("data-json-export", &t(lang, "settings.data.exportJson"), p, false)
@@ -1541,22 +1660,26 @@ fn data_section(s: &State, p: Palette, lang: Lang) -> El {
             .wrap(),
     );
 
+    let restore_field = common::field(&s.restore_path, p, 34.0)
+        .key("data-restore-path")
+        .dir(Direction::Ltr)
+        .label(t(lang, "settings.data.restorePlaceholder"))
+        .placeholder(t(lang, "settings.data.restorePlaceholder"), p.ink_muted)
+        .on_edit(|s: &mut State| &mut s.restore_path);
     let mut restore_row = row()
         .key("data-restore-row")
         .w_full()
         .flex_wrap()
-        .center_y()
+        .items_end()
         .gap(8.0)
-        .child(
-            common::field(&s.restore_path, p, 34.0)
-                .key("data-restore-path")
-                .dir(Direction::Ltr)
-                .label(t(lang, "settings.data.restorePlaceholder"))
-                .placeholder(t(lang, "settings.data.restorePlaceholder"), p.ink_muted)
-                .on_edit(|s: &mut State| &mut s.restore_path)
-                .grow(1.0)
-                .min_w(220.0),
-        );
+        .child(data_field(
+            "data-restore-path",
+            t(lang, "settings.data.restorePathLabel"),
+            restore_field,
+            p,
+            true,
+            None,
+        ));
     if s.restore_confirming {
         restore_row = restore_row
             .child(
@@ -1573,10 +1696,29 @@ fn data_section(s: &State, p: Palette, lang: Lang) -> El {
                     .on_press(|s: &mut State| s.cancel_restore()),
             );
     } else {
-        restore_row = restore_row.child(
-            common::text_button("data-restore", &t(lang, "settings.data.restore"), p, true)
-                .on_press(|s: &mut State| s.prepare_restore()),
-        );
+        restore_row = restore_row
+            .child(
+                common::text_button("data-restore-browse", &t(lang, "settings.data.browse"), p, false)
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        let options = dialog_options(
+                            t(lang, "settings.data.restorePathLabel"),
+                            &s.restore_path.text,
+                            "rasid-backup.db",
+                            "Database",
+                            "db",
+                        );
+                        tx.open_file(options, |s: &mut State, result, tx| {
+                            if let Ok(Some(path)) = result {
+                                s.restore_path.replace_text(path.to_string_lossy().into_owned());
+                                tx.instant();
+                            }
+                        });
+                    }),
+            )
+            .child(
+                common::text_button("data-restore", &t(lang, "settings.data.restore"), p, true)
+                    .on_press(|s: &mut State| s.prepare_restore()),
+            );
     }
     children.push(restore_row);
     if s.restore_confirming {

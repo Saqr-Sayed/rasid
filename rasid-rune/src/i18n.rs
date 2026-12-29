@@ -205,6 +205,7 @@ mod tests {
         assert_eq!(plural_form(Lang::En, 2), "other");
         assert_eq!(t_count(Lang::Ar, "insights.days", 1), "يوم واحد");
         assert_eq!(t_count(Lang::Ar, "insights.days", 2), "يومان");
+        assert_eq!(t_count(Lang::Ar, "insights.days", 0), "0 يوم");
         assert_eq!(t_count(Lang::Ar, "insights.days", 3), "3 أيام");
         assert_eq!(t_count(Lang::Ar, "insights.days", 11), "11 يوماً");
         assert_eq!(t_count(Lang::En, "timeline.eventCount", 1), "1 event");
