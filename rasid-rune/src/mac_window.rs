@@ -19,8 +19,6 @@ extern "C" {
         attribute: CFStringRef,
         value: *mut CFTypeRef,
     ) -> i32;
-    static kAXFocusedWindowAttribute: CFStringRef;
-    static kAXTitleAttribute: CFStringRef;
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -36,6 +34,11 @@ extern "C" {
         buffer_size: isize,
         encoding: u32,
     ) -> u8;
+    fn CFStringCreateWithCString(
+        alloc: CFTypeRef,
+        c_str: *const c_char,
+        encoding: u32,
+    ) -> CFStringRef;
 }
 
 /// Reads the focused window title for `pid`; returns empty without Accessibility access.
@@ -48,13 +51,35 @@ pub fn focused_window_title(pid: i32) -> String {
         if element.is_null() {
             return String::new();
         }
+        // Build AX attribute names with CoreFoundation: the AX string constants
+        // are not exported by the arm64 ApplicationServices SDK stub.
+        let focused_attr = CFStringCreateWithCString(
+            std::ptr::null(),
+            b"AXFocusedWindow\0".as_ptr().cast::<c_char>(),
+            UTF8,
+        );
+        let title_attr = CFStringCreateWithCString(
+            std::ptr::null(),
+            b"AXTitle\0".as_ptr().cast::<c_char>(),
+            UTF8,
+        );
+        if focused_attr.is_null() || title_attr.is_null() {
+            if !focused_attr.is_null() {
+                CFRelease(focused_attr);
+            }
+            if !title_attr.is_null() {
+                CFRelease(title_attr);
+            }
+            CFRelease(element);
+            return String::new();
+        }
         let mut focused: CFTypeRef = std::ptr::null();
         let mut result = String::new();
-        if AXUIElementCopyAttributeValue(element, kAXFocusedWindowAttribute, &mut focused) == 0
+        if AXUIElementCopyAttributeValue(element, focused_attr, &mut focused) == 0
             && !focused.is_null()
         {
             let mut title: CFTypeRef = std::ptr::null();
-            if AXUIElementCopyAttributeValue(focused, kAXTitleAttribute, &mut title) == 0
+            if AXUIElementCopyAttributeValue(focused, title_attr, &mut title) == 0
                 && !title.is_null()
             {
                 result = copy_cf_string(title);
@@ -62,6 +87,8 @@ pub fn focused_window_title(pid: i32) -> String {
             }
             CFRelease(focused);
         }
+        CFRelease(focused_attr);
+        CFRelease(title_attr);
         CFRelease(element);
         result
     }
