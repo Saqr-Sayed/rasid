@@ -26,6 +26,7 @@ finish-args:
   - --talk-name=com.saqr.rasid
   - --talk-name=com.saqr.rasid.Daemon
   - --talk-name=com.saqr.rasid.WindowSource
+  - --talk-name=org.freedesktop.Flatpak
 modules:
   - name: rasid
     buildsystem: simple
