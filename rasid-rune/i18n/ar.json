@@ -358,5 +358,8 @@
   "settings.data.restorePathLabel": "ملف النسخة",
   "settings.data.browse": "استعراض",
   "tray.open": "إظهار راصد",
-  "tray.quit": "إغلاق راصد"
+  "tray.quit": "إغلاق راصد",
+  "insights.dailyAvg": "المتوسط اليومي",
+  "insights.outOfSeven": "من أصل 7 أيام",
+  "insights.perDayValue": "{n} يومياً"
 }

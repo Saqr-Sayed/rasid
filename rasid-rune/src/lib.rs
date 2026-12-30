@@ -1409,6 +1409,64 @@ mod tests {
     }
 
     #[test]
+    fn insights_cards_show_shares_averages_and_mini_charts() {
+        let mut state = State::default();
+        scene_insights(&mut state);
+        let insights = state.snapshot.insights.clone().expect("insights seeded");
+        let mut rt = Runtime::new(
+            state,
+            ui::view,
+            (1400.0, 900.0),
+            Env { system_dark: false, scale: 1.0 },
+        );
+        rt.frame(0.0);
+        assert!(rt.duplicate_keys().is_empty());
+        let rect = |key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"))
+                .rect
+        };
+
+        for key in ["insight-delta", "insight-daily-average", "insight-prev-week"] {
+            assert!(rt.find(key).is_some(), "hero is missing {key}");
+        }
+        for key in ["insight-top-app", "insight-top-site", "insight-top-category"] {
+            let share = format!("{key}-share");
+            let track = format!("{key}-track");
+            let fill = format!("{key}-fill");
+            assert!(rt.find(&share).is_some(), "missing {share}");
+            assert!(
+                rect(&fill)[2] <= rect(&track)[2] + 1.0,
+                "{fill} should fit inside {track}"
+            );
+        }
+        if insights.top_app.is_some() && insights.week_total > 0 {
+            assert!(rect("insight-top-app-fill")[2] > 0.0);
+        }
+
+        assert!(rt.find("insight-active-days-dots").is_some());
+        assert!(rt.find("insight-peak-bars").is_some());
+        assert!(rt.find("insight-peak-bar-0").is_some());
+        assert!(rt.find("insight-peak-bar-23").is_some());
+        assert!(rt.find("insight-longest-track").is_some());
+        assert!(rt.find("insight-longest-fill").is_some());
+        assert!(rt.find("insight-night-share").is_some());
+        assert!(rt.find("insight-away-share").is_some());
+        assert!(rt.find("insight-night-track").is_some());
+        assert!(rt.find("insight-night-fill").is_some());
+
+        let compact_y = rect("insight-active-days")[1];
+        for key in ["insight-peak-hour", "insight-longest-block", "insight-switches"] {
+            assert!(
+                (rect(key)[1] - compact_y).abs() < 2.0,
+                "{key} should share the compact row"
+            );
+        }
+    }
+
+    #[test]
     fn analysis_uses_summary_and_western_percentages() {
         let mut state = State::default();
         scene_analysis(&mut state);
