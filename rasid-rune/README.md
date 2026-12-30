@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="../docs/assets/banner-en.svg" width="100%" alt="Rasid — A calm, private time tracker for your desktop. Linux · Windows 10/11 · macOS 13+" />
+</p>
+
 # rasid-rune
 
 Native [Rune](https://github.com/anomalyco/rune) frontend for Rasid on Linux,

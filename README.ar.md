@@ -1,12 +1,5 @@
 <p align="center">
-  <img src="rasid-rune/assets/icon.png" width="96" alt="أيقونة تطبيق راصد" />
-</p>
-
-<h1 align="center">راصد · Rasid</h1>
-
-<p align="center">
-  <strong>متتبّع وقت هادئ وخاص لسطح المكتب.</strong><br />
-  Linux · Windows 10/11 · macOS 13+
+  <img src="docs/assets/banner-ar.svg" width="100%" alt="راصد — متتبّع وقت هادئ وخاص لسطح المكتب. Linux · Windows 10/11 · macOS 13+" />
 </p>
 
 <p align="center">

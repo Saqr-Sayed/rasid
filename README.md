@@ -1,12 +1,5 @@
 <p align="center">
-  <img src="rasid-rune/assets/icon.png" width="96" alt="Rasid app icon" />
-</p>
-
-<h1 align="center">Rasid · راصد</h1>
-
-<p align="center">
-  <strong>A calm, private time tracker for your desktop.</strong><br />
-  Linux · Windows 10/11 · macOS 13+
+  <img src="docs/assets/banner-en.svg" width="100%" alt="Rasid — A calm, private time tracker for your desktop. Linux · Windows 10/11 · macOS 13+" />
 </p>
 
 <p align="center">
