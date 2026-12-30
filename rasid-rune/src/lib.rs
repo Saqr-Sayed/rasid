@@ -1984,6 +1984,40 @@ mod tests {
     }
 
     #[test]
+    fn settings_layout_keeps_sidebar_and_content_separated_at_min_size() {
+        let mut state = State::default();
+        scene_settings(&mut state);
+        let mut rt = Runtime::new(state, ui::view, (1100.0, 720.0), Env { system_dark: false, scale: 1.0 });
+        rt.frame(0.0);
+        let rect = |rt: &Runtime<State>, key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"))
+                .rect
+        };
+        let nav = rect(&rt, "settings-nav");
+        let body = rect(&rt, "settings-body");
+        assert!(nav[2] >= 180.0, "nav too narrow: {nav:?}");
+        assert!(body[0] + body[2] <= nav[0] + 0.5, "nav overlaps body: nav={nav:?} body={body:?}");
+        assert!(body[3] > 300.0, "body scroll area collapsed: {body:?}");
+        for (tab, panel) in [
+            ("general", "settings-general"),
+            ("data", "settings-data"),
+            ("goals", "settings-goals"),
+            ("categories", "settings-categories"),
+            ("lists", "settings-lists"),
+        ] {
+            click(&mut rt, &format!("settings-tab-{tab}"));
+            assert!(rt.find(panel).is_some(), "missing {panel}");
+            assert!(rt.duplicate_keys().is_empty(), "duplicate keys on {tab}: {:?}", rt.duplicate_keys());
+            let nav = rect(&rt, "settings-nav");
+            let body = rect(&rt, "settings-body");
+            assert!(body[0] + body[2] <= nav[0] + 0.5, "nav overlaps body on {tab}");
+        }
+    }
+
+    #[test]
     fn storage_error_banner_and_review_note_save_work() {
         let mut state = State::default();
         scene_overview(&mut state);
