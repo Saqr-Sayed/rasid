@@ -15,11 +15,18 @@ fn service_content() -> String {
     )
 }
 
+fn needs_systemd_unit(autostart_enabled: bool, flatpak: bool) -> bool {
+    !autostart_enabled && !flatpak
+}
+
 pub fn install() {
     // The XDG autostart entry is the primary login trigger; only install the
     // systemd unit as a fallback when no autostart entry exists, so a login
-    // never starts the daemon twice.
-    if crate::autostart::autostart_enabled() {
+    // never starts the daemon twice. Flatpak uses `flatpak run` autostart.
+    if !needs_systemd_unit(
+        crate::autostart::autostart_enabled(),
+        crate::autostart::is_flatpak(),
+    ) {
         return;
     }
     let path = service_path();
@@ -47,6 +54,13 @@ pub fn install() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flatpak_and_autostart_skip_systemd_unit() {
+        assert!(needs_systemd_unit(false, false));
+        assert!(!needs_systemd_unit(true, false));
+        assert!(!needs_systemd_unit(false, true));
+    }
 
     #[test]
     fn service_unit_targets_default_target() {

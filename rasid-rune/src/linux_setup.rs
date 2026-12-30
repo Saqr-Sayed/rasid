@@ -57,7 +57,45 @@ fn install_kwin_script(home: &Path) -> bool {
     meta || js
 }
 
-fn enable_kwin_script() {
+fn enable_kwinrc(home: &Path) -> bool {
+    let path = home.join(".config/kwinrc");
+    let mut lines: Vec<String> = fs::read_to_string(&path)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    match lines.iter().position(|l| l.trim() == "[Plugins]") {
+        Some(header) => {
+            let end = lines
+                .iter()
+                .enumerate()
+                .skip(header + 1)
+                .find(|(_, l)| l.trim().starts_with('[') && l.trim().ends_with(']'))
+                .map(|(i, _)| i)
+                .unwrap_or(lines.len());
+            if let Some(key) = (header + 1..end)
+                .find(|&i| lines[i].trim().starts_with("kwin-rasidEnabled="))
+            {
+                lines[key] = "kwin-rasidEnabled=true".to_string();
+            } else {
+                lines.insert(header + 1, "kwin-rasidEnabled=true".to_string());
+            }
+        }
+        None => {
+            if !lines.is_empty() {
+                lines.push(String::new());
+            }
+            lines.push("[Plugins]".to_string());
+            lines.push("kwin-rasidEnabled=true".to_string());
+        }
+    }
+    let mut content = lines.join("\n");
+    content.push('\n');
+    write_file_if_changed(&path, &content)
+}
+
+fn enable_kwin_script(home: &Path, conn: Option<&zbus::blocking::Connection>) {
+    let mut configured = false;
     for tool in ["kwriteconfig6", "kwriteconfig5"] {
         let ok = Command::new(tool)
             .args([
@@ -75,9 +113,14 @@ fn enable_kwin_script() {
             .map(|s| s.success())
             .unwrap_or(false);
         if ok {
+            configured = true;
             break;
         }
     }
+    if !configured {
+        let _ = enable_kwinrc(home);
+    }
+    let mut reconfigured = false;
     for tool in ["qdbus6", "qdbus"] {
         let ok = Command::new(tool)
             .args(["org.kde.KWin", "/KWin", "reconfigure"])
@@ -87,7 +130,17 @@ fn enable_kwin_script() {
             .map(|s| s.success())
             .unwrap_or(false);
         if ok {
+            reconfigured = true;
             break;
+        }
+    }
+    if !reconfigured {
+        if let Some(conn) = conn {
+            if let Ok(bus) = zbus::names::BusName::from_static_str("org.kde.KWin") {
+                if let Ok(iface) = zbus::names::InterfaceName::from_static_str("org.kde.KWin") {
+                    let _ = conn.call_method(Some(bus), "/KWin", Some(iface), "reconfigure", &());
+                }
+            }
         }
     }
 }
@@ -133,21 +186,22 @@ fn enable_gnome_extension(conn: Option<&zbus::blocking::Connection>) -> bool {
         .unwrap_or(false)
 }
 
+fn first_existing_daemon(candidates: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
+    candidates.into_iter().find(|p| p.is_file())
+}
+
 fn find_daemon_binary() -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(path) = std::env::var_os("RASID_DAEMON_BIN") {
+        candidates.push(PathBuf::from(path));
+    }
     if let Ok(cur) = std::env::current_exe() {
-        let sibling = cur.with_file_name("rasid-daemon");
-        if sibling.is_file() {
-            return Some(sibling);
-        }
+        candidates.push(cur.with_file_name("rasid-daemon"));
     }
-    let paths = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&paths) {
-        let candidate = dir.join("rasid-daemon");
-        if candidate.is_file() {
-            return Some(candidate);
-        }
+    if let Some(paths) = std::env::var_os("PATH") {
+        candidates.extend(std::env::split_paths(&paths).map(|d| d.join("rasid-daemon")));
     }
-    None
+    first_existing_daemon(candidates)
 }
 
 enum AutostartAction {
@@ -289,7 +343,7 @@ pub fn ensure_launch_setup() -> bool {
     if is_kde_session(&hints) {
         if let Some(home) = home.as_deref() {
             let _ = install_kwin_script(home);
-            enable_kwin_script();
+            enable_kwin_script(home, conn.as_ref());
         }
     }
 
@@ -379,6 +433,43 @@ mod tests {
             autostart_plan(true, false, true),
             AutostartAction::Skip
         ));
+    }
+
+    #[test]
+    fn first_existing_daemon_prefers_env_override_then_sibling() {
+        let dir = tmp_home("daemon");
+        let env_bin = dir.join("stable-daemon");
+        fs::write(&env_bin, "").unwrap();
+        let siblings = dir.join("rasid-daemon");
+        fs::write(&siblings, "").unwrap();
+        assert_eq!(
+            first_existing_daemon([dir.join("missing"), env_bin.clone(), siblings.clone()]),
+            Some(env_bin.clone())
+        );
+        assert_eq!(first_existing_daemon([dir.join("missing")]), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn enable_kwinrc_creates_and_updates_plugins_section() {
+        let home = tmp_home("kwinrc");
+        assert!(enable_kwinrc(&home));
+        let path = home.join(".config/kwinrc");
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "[Plugins]\nkwin-rasidEnabled=true\n"
+        );
+        fs::write(
+            &path,
+            "[Plugins]\nkwin-rasidEnabled=false\nfoo=bar\n\n[Other]\nx=1\n",
+        )
+        .unwrap();
+        assert!(enable_kwinrc(&home));
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "[Plugins]\nkwin-rasidEnabled=true\nfoo=bar\n\n[Other]\nx=1\n"
+        );
+        let _ = fs::remove_dir_all(&home);
     }
 
     #[test]

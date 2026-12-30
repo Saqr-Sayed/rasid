@@ -18,6 +18,29 @@ fn current_exe() -> String {
         .unwrap_or_default()
 }
 
+fn flatpak_id() -> Option<String> {
+    if let Ok(id) = std::env::var("FLATPAK_ID") {
+        if !id.is_empty() {
+            return Some(id);
+        }
+    }
+    if Path::new("/.flatpak-info").exists() {
+        return Some("com.saqr.rasid".to_string());
+    }
+    None
+}
+
+pub fn is_flatpak() -> bool {
+    flatpak_id().is_some()
+}
+
+fn autostart_exe(flatpak_id: Option<&str>, exe: &str) -> String {
+    match flatpak_id {
+        Some(id) => format!("flatpak run --command=rasid-daemon {id}"),
+        None => exe.to_string(),
+    }
+}
+
 pub fn install_to(path: &Path, exe: &str) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -33,7 +56,8 @@ pub fn uninstall_at(path: &Path) -> std::io::Result<()> {
 }
 
 pub fn install_autostart() -> std::io::Result<()> {
-    install_to(&autostart_path(), &current_exe())
+    let exe = autostart_exe(flatpak_id().as_deref(), &current_exe());
+    install_to(&autostart_path(), &exe)
 }
 
 pub fn uninstall_autostart() -> std::io::Result<()> {
@@ -64,6 +88,18 @@ mod tests {
             "[Desktop Entry]\nType=Application\nName=Rasid\nExec=/home/u/.local/bin/rasid-daemon\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n"
         );
         assert!(!out.contains("OnlyShowIn"));
+    }
+
+    #[test]
+    fn autostart_exe_uses_flatpak_run_inside_sandbox() {
+        assert_eq!(
+            autostart_exe(Some("com.saqr.rasid"), "/app/bin/rasid-daemon"),
+            "flatpak run --command=rasid-daemon com.saqr.rasid"
+        );
+        assert_eq!(
+            autostart_exe(None, "/home/u/.local/bin/rasid-daemon"),
+            "/home/u/.local/bin/rasid-daemon"
+        );
     }
 
     #[test]

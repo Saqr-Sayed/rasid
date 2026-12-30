@@ -1,0 +1,55 @@
+app-id: com.saqr.rasid
+runtime: org.freedesktop.Platform
+runtime-version: '25.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: rasid-rune
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --filesystem=home
+  - --talk-name=org.freedesktop.Notifications
+  - --talk-name=org.freedesktop.ScreenSaver
+  - --talk-name=org.gnome.ScreenSaver
+  - --talk-name=org.gnome.Shell.Extensions
+  - --talk-name=org.gnome.Mutter.IdleMonitor
+  - --talk-name=org.kde.KWin
+  - --talk-name=org.kde.StatusNotifierWatcher
+  - --talk-name=org.kde.screensaver
+  - --talk-name=org.mpris.MediaPlayer2.*
+  - --system-talk-name=org.freedesktop.login1
+  - --own-name=com.saqr.rasid
+  - --own-name=com.saqr.rasid.Daemon
+  - --talk-name=com.saqr.rasid
+  - --talk-name=com.saqr.rasid.Daemon
+  - --talk-name=com.saqr.rasid.WindowSource
+modules:
+  - name: rasid
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        CARGO_HOME: /run/build/rasid/cargo
+        CARGO_BUILD_JOBS: "2"
+    build-commands:
+      - cargo build --release --offline --locked -p rasid-rune -p rasid-daemon
+      - install -Dm755 target/release/rasid-rune /app/bin/rasid-rune
+      - install -Dm755 target/release/rasid-daemon /app/bin/rasid-daemon
+      - install -Dm644 packaging/com.saqr.rasid.desktop /app/share/applications/com.saqr.rasid.desktop
+      - install -Dm644 packaging/com.saqr.rasid.metainfo.xml /app/share/metainfo/com.saqr.rasid.metainfo.xml
+      - install -d /app/share/icons/hicolor
+      - cp -r packaging/icons/hicolor/. /app/share/icons/hicolor/
+    sources:
+      - cargo-sources.json
+      - type: dir
+        path: ../..
+        skip:
+          - .git
+          - target
+          - dist
+          - .worktrees
+          - .superpowers
+          - .impeccable

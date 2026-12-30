@@ -25,6 +25,8 @@ Every release is tagged `v1`, `v2`, … and should ship:
 | Asset | Source |
 |-------|--------|
 | `rasid-<tag>-linux-x86_64.tar.gz` | single archive with `rasid-rune` and `rasid-daemon`, `com.saqr.rasid.desktop`, `icons/`, and `rasid.service` |
+| `rasid-<tag>-linux-x86_64.AppImage` | portable single-file AppDir with `rasid-rune` and `rasid-daemon` |
+| `rasid-<tag>-linux-x86_64.flatpak` | single-file Flatpak bundle for `com.saqr.rasid` |
 
 The Linux archive contains `rasid-rune`, `rasid-daemon`, `com.saqr.rasid.desktop`,
 `icons/`, and `rasid.service`. Extract it, keep `rasid-rune` and `rasid-daemon`
@@ -32,15 +34,68 @@ together in the same directory, and launch `./rasid-rune`; the app installs the
 bundled GNOME extension or KDE KWin script, starts the daemon, and registers XDG
 autostart on first launch.
 
+The **AppImage** is a single portable executable:
+
+```sh
+chmod +x rasid-v2-linux-x86_64.AppImage
+./rasid-v2-linux-x86_64.AppImage
+```
+
+On launch its `AppRun` copies the bundled `rasid-daemon` to
+`~/.local/share/rasid/bin/rasid-daemon` and exports `RASID_DAEMON_BIN` so the
+daemon, autostart entry, and D-Bus service survive after the AppImage exits.
+AppImage is not sandboxed, so it uses the normal host data path
+`~/.local/share/rasid/activity.db` and the same desktop self-setup as the tar
+archive.
+
+The **Flatpak** bundle installs per user and runs sandboxed:
+
+```sh
+flatpak install --user ./rasid-v2-linux-x86_64.flatpak
+flatpak run com.saqr.rasid
+```
+
+Flatpak data lives at
+`~/.var/app/com.saqr.rasid/data/rasid/activity.db`. The manifest grants
+`--filesystem=home` so the app can still install the host GNOME extension/KDE
+KWin script and XDG autostart entry; the daemon autostart entry runs
+`flatpak run --command=rasid-daemon com.saqr.rasid`, and Flatpak skips the host
+systemd user unit. On GNOME, log out and back in once to activate the extension
+(you will be notified on first launch). Desktop portals and sandbox rules may
+limit window tracking on Hyprland/Sway; X11 and GNOME/KDE backends are the
+supported Flatpak targets.
+
+### Build AppImage and Flatpak locally
+
+AppImage (uses `target/release` binaries, downloads pinned appimagetool 1.9.1):
+
+```sh
+./scripts/package-appimage.sh v2
+# or reuse an existing release build:
+SKIP_BUILD=1 ./scripts/package-appimage.sh v2
+```
+
+Flatpak (needs `flatpak` and `flatpak-builder`, the
+`org.freedesktop.Platform//25.08`, `org.freedesktop.Sdk//25.08`, and
+`org.freedesktop.Sdk.Extension.rust-stable//25.08` runtimes from Flathub; the
+offline crate and git sources are in `packaging/flatpak/cargo-sources.json`):
+
+```sh
+./scripts/package-flatpak.sh v2
+```
+
+Both scripts write their output to `dist/`.
+
 ## Automated releases (GitHub Actions)
 
 The `Release` workflow (`.github/workflows/release.yml`) builds and publishes
-release assets on GitHub-hosted runners: Linux (`ubuntu-latest`), Windows
-(`windows-latest`), and macOS (`macos-15-intel`, x86_64). It uploads the unified Linux
-archive listed in the table above, `rasid-<tag>-windows-x86_64.exe`, and an
-unsigned `rasid-<tag>-macos-<arch>.zip` app bundle. The GNOME extension and KDE
-KWin script are embedded in `rasid-rune`, so no separate extension archive is
-needed.
+release assets on GitHub-hosted runners: Linux (`ubuntu-latest`, including the
+AppImage and Flatpak bundle), Windows (`windows-latest`), and macOS
+(`macos-15-intel`, x86_64). It uploads the unified Linux archive and the
+AppImage/Flatpak files listed in the table above,
+`rasid-<tag>-windows-x86_64.exe`, and an unsigned
+`rasid-<tag>-macos-<arch>.zip` app bundle. The GNOME extension and KDE KWin
+script are embedded in `rasid-rune`, so no separate extension archive is needed.
 
 Publish a release by pushing a version tag, for example:
 

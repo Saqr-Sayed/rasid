@@ -53,6 +53,12 @@
 
 عند أول تشغيل يقوم التطبيق أيضاً بتثبيت إضافة GNOME أو سكربت KWin المضمّنين وتفعيلها، وتشغيل `rasid-daemon` عند الحاجة، وتسجيل التشغيل التلقائي وفق XDG. على GNOME تُفعَّل الإضافة بعد تسجيل الخروج والدخول مجدداً، ويُظهر راصد إشعاراً يذكّرك بذلك.
 
+حزم Linux الجاهزة:
+- **AppImage**: `chmod +x rasid-v2-linux-x86_64.AppImage && ./rasid-v2-linux-x86_64.AppImage`. محمول وغير معزول، ويستخدم مسار البيانات العادي وينسخ الخدمة المرفقة إلى `~/.local/share/rasid/bin/rasid-daemon` ليعمل التشغيل التلقائي بعد إغلاق الحزمة.
+- **Flatpak**: `flatpak install --user ./rasid-v2-linux-x86_64.flatpak && flatpak run com.saqr.rasid`. معزول؛ البيانات في `~/.var/app/com.saqr.rasid/data/rasid/activity.db`، والمانيفست يمنح `--filesystem=home` ليتمكن التطبيق من تثبيت إضافة سطح المكتب والتشغيل التلقائي. الواجهات المدعومة داخل Flatpak هي X11 وGNOME وKDE (قد يحدّ العزل من Hyprland/Sway).
+
+لبناء الحزم محلياً استخدم `./scripts/package-appimage.sh v2` و`./scripts/package-flatpak.sh v2` (راجع [docs/RELEASE.md](docs/RELEASE.md)).
+
 ويمكنك البناء والتثبيت يدوياً أيضاً:
 
 ```sh
@@ -116,7 +122,7 @@ rune bundle -p rasid-rune --bin rasid-rune --name راصد --id com.saqr.rasid \
 
 ## أين توجد بياناتك؟
 
-- قاعدة البيانات على Linux: `~/.local/share/rasid/activity.db`
+- قاعدة البيانات على Linux: `~/.local/share/rasid/activity.db` (Flatpak: `~/.var/app/com.saqr.rasid/data/rasid/activity.db`)
 - قاعدة البيانات على Windows: `%LOCALAPPDATA%\rasid\activity.db`
 - قاعدة البيانات على macOS: `~/Library/Application Support/rasid/activity.db`
 - سجلات الخدمة (Linux): سجلات جلسة الخدمة المشغّلة تلقائياً، أو `journalctl --user -u rasid.service` عند استخدام وحدة systemd

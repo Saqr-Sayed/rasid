@@ -54,10 +54,47 @@ jobs:
           cp -r "$WORKSPACE/packaging/icons/." "$STAGE/icons/"
           tar czf "dist/rasid-${TAG}-linux-x86_64.tar.gz" -C dist "rasid-${TAG}-linux-x86_64"
           rm -rf "$STAGE"
+          SKIP_BUILD=1 ./scripts/package-appimage.sh "$TAG"
           ls -lh dist
       - uses: actions/upload-artifact@v4
         with:
           name: linux-assets
+          path: dist/*
+          if-no-files-found: error
+
+  flatpak:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+      - name: Install Flatpak builder and runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder appstream-compose
+          sudo flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          sudo flatpak install -y --noninteractive flathub \
+            org.freedesktop.Platform//25.08 \
+            org.freedesktop.Sdk//25.08 \
+            org.freedesktop.Sdk.Extension.rust-stable//25.08
+      - name: Resolve tag
+        id: tag
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Package Flatpak bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./scripts/package-flatpak.sh "${{ steps.tag.outputs.tag }}"
+          ls -lh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flatpak-assets
           path: dist/*
           if-no-files-found: error
 
@@ -141,7 +178,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: [linux, windows, macos]
+    needs: [linux, flatpak, windows, macos]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

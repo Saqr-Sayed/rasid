@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.saqr.rasid</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Rasid</name>
+  <name xml:lang="ar">راصد</name>
+  <summary>Quiet private time tracker for your desktop</summary>
+  <summary xml:lang="ar">متتبّع هادئ وخاص لوقتك على سطح المكتب</summary>
+  <description>
+    <p>Rasid keeps a private record of where your day went: apps and windows, media, files, and session events.</p>
+    <p>Everything stays in a single local SQLite database, with no account, cloud, or telemetry.</p>
+  </description>
+  <launchable type="desktop-id">com.saqr.rasid.desktop</launchable>
+  <provides>
+    <binary>rasid-rune</binary>
+  </provides>
+  <categories>
+    <category>Utility</category>
+  </categories>
+  <url type="homepage">https://github.com/Saqr-Sayed/rasid</url>
+  <url type="bugtracker">https://github.com/Saqr-Sayed/rasid/issues</url>
+  <developer id="com.saqr">
+    <name>Saqr Sayed</name>
+  </developer>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="2.0.0" date="2026-12-30">
+      <description>
+        <p>Multi-platform release with Linux desktop self-setup and accurate usage tracking.</p>
+      </description>
+    </release>
+  </releases>
+</component>

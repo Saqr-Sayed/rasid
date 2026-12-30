@@ -53,6 +53,12 @@ The script builds the release binaries, installs them and the desktop assets int
 
 On first launch, `rasid-rune` also self-installs the bundled GNOME extension or KDE KWin script, enables it, starts `rasid-daemon` if needed, and registers the XDG autostart entry. On GNOME, the extension becomes active after you log out and sign back in; Rasid posts a notification reminding you.
 
+Packaged Linux downloads:
+- **AppImage**: `chmod +x rasid-v2-linux-x86_64.AppImage && ./rasid-v2-linux-x86_64.AppImage`. Portable, unsandboxed, uses the host data path and copies the bundled daemon to `~/.local/share/rasid/bin/rasid-daemon` for autostart.
+- **Flatpak**: `flatpak install --user ./rasid-v2-linux-x86_64.flatpak && flatpak run com.saqr.rasid`. Sandboxed; data lives in `~/.var/app/com.saqr.rasid/data/rasid/activity.db`, and the manifest grants `--filesystem=home` for host extension/autostart self-setup. X11/GNOME/KDE are the supported Flatpak backends (Hyprland/Sway may be limited by sandboxing).
+
+Build packaged bundles locally with `./scripts/package-appimage.sh v2` and `./scripts/package-flatpak.sh v2` (see [docs/RELEASE.md](docs/RELEASE.md)).
+
 You can also build and install manually:
 
 ```sh
@@ -116,7 +122,7 @@ macOS has no separate daemon: the desktop app tracks the foreground window (wind
 
 ## Where your data lives
 
-- Database on Linux: `~/.local/share/rasid/activity.db`
+- Database on Linux: `~/.local/share/rasid/activity.db` (Flatpak: `~/.var/app/com.saqr.rasid/data/rasid/activity.db`)
 - Database on Windows: `%LOCALAPPDATA%\rasid\activity.db`
 - Database on macOS: `~/Library/Application Support/rasid/activity.db`
 - Service logs (Linux): session logs for the autostart daemon, or `journalctl --user -u rasid.service` when using the systemd unit

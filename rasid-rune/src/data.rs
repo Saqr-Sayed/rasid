@@ -418,14 +418,25 @@ fn linux_autostart_path() -> PathBuf {
 }
 
 #[cfg(target_os = "linux")]
-fn linux_daemon_binary() -> PathBuf {
-    if let Ok(current) = std::env::current_exe() {
+fn preferred_daemon_binary(override_path: Option<PathBuf>, current: Option<PathBuf>) -> PathBuf {
+    if let Some(path) = override_path.filter(|p| p.is_file()) {
+        return path;
+    }
+    if let Some(current) = current {
         let sibling = current.with_file_name("rasid-daemon");
         if sibling.exists() {
             return sibling;
         }
     }
     PathBuf::from("rasid-daemon")
+}
+
+#[cfg(target_os = "linux")]
+fn linux_daemon_binary() -> PathBuf {
+    preferred_daemon_binary(
+        std::env::var_os("RASID_DAEMON_BIN").map(PathBuf::from),
+        std::env::current_exe().ok(),
+    )
 }
 
 /// Read saved `lang`/`theme` straight from SQLite for the first frame, so the UI
@@ -2379,6 +2390,37 @@ mod tests {
         assert!(!cache.needs_insights_refetch(insights_from, insights_to, cache.insights_revision));
         assert!(cache.needs_insights_refetch(insights_from + 1, insights_to, cache.insights_revision));
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn preferred_daemon_binary_uses_existing_override_then_sibling() {
+        let dir = std::env::temp_dir().join(format!(
+            "rasid-rune-daemon-bin-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("bundle")).unwrap();
+        let stable = dir.join("stable-daemon");
+        let sibling = dir.join("bundle/rasid-daemon");
+        std::fs::write(&stable, "").unwrap();
+        std::fs::write(&sibling, "").unwrap();
+        assert_eq!(
+            preferred_daemon_binary(Some(stable.clone()), Some(dir.join("bundle/rasid-rune"))),
+            stable
+        );
+        assert_eq!(
+            preferred_daemon_binary(
+                Some(dir.join("missing")),
+                Some(dir.join("bundle/rasid-rune"))
+            ),
+            sibling
+        );
+        assert_eq!(
+            preferred_daemon_binary(None, None),
+            PathBuf::from("rasid-daemon")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
 }

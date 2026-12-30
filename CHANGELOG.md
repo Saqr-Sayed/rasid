@@ -38,6 +38,7 @@ All notable changes to Rasid, per release (tags `v1`, `v2`, …).
   the daemon, plus a Settings action to reset snoozed limit alerts.
 - Add portable JSON backup export and non-destructive deduplicated JSON import
   alongside SQLite backup/restore and CSV export.
+- Add Linux packaging support for **AppImage** (`scripts/package-appimage.sh`, portable with stable daemon path) and **Flatpak** (`packaging/flatpak/com.saqr.rasid.yml`, `scripts/package-flatpak.sh`, Flatpak-aware autostart and systemd skip), plus AppStream metainfo and GitHub Actions release jobs for both formats.
 - Add `scripts/install.sh` for repeatable release installation, `scripts/update.sh`
   for checkout updates, and a GitHub Actions CI workflow (clippy + workspace tests).
 - Accessibility and performance polish: full keyboard shortcuts with hints,
