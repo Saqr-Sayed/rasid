@@ -6,6 +6,7 @@ pub mod dbus_client;
 pub mod i18n;
 pub mod logic;
 pub mod theme;
+pub mod updater;
 #[cfg(target_os = "linux")]
 mod linux_setup;
 mod tray;
