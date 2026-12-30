@@ -14,6 +14,7 @@ mod macos;
 mod windows;
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const RELEASE_API_URL: &str = "https://api.github.com/repos/Saqr-Sayed/rasid/releases/latest";
+pub const UPDATE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
 
 const RELEASE_DOWNLOAD_PREFIX: &str = "https://github.com/Saqr-Sayed/rasid/releases/download/";
 
@@ -310,6 +311,83 @@ pub fn maybe_run_update_helper() -> bool {
     match parse_update_helper_args(&args) {
         Some((path, pid)) => windows::apply_update(&path, pid),
         None => false,
+    }
+}
+
+pub fn check_for_update() -> Result<Option<UpdateInfo>, String> {
+    let args = vec![
+        "-fsSL".into(),
+        "--connect-timeout".into(),
+        "10".into(),
+        "--max-time".into(),
+        "30".into(),
+        "-H".into(),
+        "User-Agent: rasid-updater".into(),
+        "-H".into(),
+        "Accept: application/vnd.github+json".into(),
+        RELEASE_API_URL.into(),
+    ];
+    let stdout = run_checked("curl", &args)?;
+    release_info_from_json(
+        &stdout,
+        CURRENT_VERSION,
+        current_package_kind(),
+        current_arch(),
+    )
+}
+
+fn publish_update(handle: &rune::AppHandle<crate::State>, update: Option<UpdateInfo>) {
+    handle.update_if(move |s, tx| {
+        if s.updating || s.update == update {
+            return false;
+        }
+        s.update = update;
+        tx.instant();
+        true
+    });
+}
+
+pub fn spawn(handle: rune::AppHandle<crate::State>, rx: std::sync::mpsc::Receiver<UpdateInfo>) {
+    let result = std::thread::Builder::new()
+        .name("rasid-updater".into())
+        .spawn(move || updater_loop(handle, rx));
+    if let Err(err) = result {
+        eprintln!("rasid: failed to start updater: {err}");
+    }
+}
+
+fn updater_loop(handle: rune::AppHandle<crate::State>, rx: std::sync::mpsc::Receiver<UpdateInfo>) {
+    let mut check = true;
+    loop {
+        if check {
+            match check_for_update() {
+                Ok(update) => publish_update(&handle, update),
+                Err(err) => eprintln!("rasid: update check failed: {err}"),
+            }
+            check = false;
+        }
+        match rx.recv_timeout(UPDATE_INTERVAL) {
+            Ok(info) => match install_update(&info) {
+                Ok(InstallOutcome::Relaunch) => {
+                    handle.relaunch();
+                    break;
+                }
+                Ok(InstallOutcome::Quit) => {
+                    handle.quit();
+                    break;
+                }
+                Err(err) => {
+                    handle.update_if(move |s, tx| {
+                        s.updating = false;
+                        s.update_error = Some(err);
+                        tx.instant();
+                        true
+                    });
+                }
+            },
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => check = true,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
     }
 }
 

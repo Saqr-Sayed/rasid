@@ -358,5 +358,8 @@
   "settings.data.restorePathLabel": "ملف النسخة",
   "settings.data.browse": "استعراض",
   "tray.open": "إظهار راصد",
-  "tray.quit": "إغلاق راصد"
+  "tray.quit": "إغلاق راصد",
+  "update.available": "تحديث إلى {version}",
+  "update.updating": "جارٍ التحديث…",
+  "update.failed": "تعذر التحديث: {detail}"
 }
