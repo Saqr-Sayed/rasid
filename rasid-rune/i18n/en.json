@@ -358,5 +358,6 @@
   "settings.data.restorePathLabel": "Backup file",
   "settings.data.browse": "Browse",
   "tray.open": "Show Rasid",
-  "tray.quit": "Quit Rasid"
+  "tray.quit": "Quit Rasid",
+  "settings.lists.ignore": "Ignore"
 }

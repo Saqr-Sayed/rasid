@@ -1145,7 +1145,7 @@ fn list_row(
             .child(
                 common::text_button(
                     format!("list-ignore-{kind}-{target}"),
-                    &t(lang, "settings.lists.ignored"),
+                    &t(lang, "settings.lists.ignore"),
                     p,
                     false,
                 )
