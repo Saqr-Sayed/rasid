@@ -359,6 +359,9 @@
   "settings.data.browse": "استعراض",
   "tray.open": "إظهار راصد",
   "tray.quit": "إغلاق راصد",
+  "insights.dailyAvg": "المتوسط اليومي",
+  "insights.outOfSeven": "من أصل 7 أيام",
+  "insights.perDayValue": "{n} يومياً",
   "update.available": "تحديث إلى {version}",
   "update.updating": "جارٍ التحديث…",
   "update.failed": "تعذر التحديث: {detail}"

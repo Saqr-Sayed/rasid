@@ -359,6 +359,9 @@
   "settings.data.browse": "Browse",
   "tray.open": "Show Rasid",
   "tray.quit": "Quit Rasid",
+  "insights.dailyAvg": "Daily average",
+  "insights.outOfSeven": "out of 7 days",
+  "insights.perDayValue": "{n} per day",
   "update.available": "Update to {version}",
   "update.updating": "Updating…",
   "update.failed": "Update failed: {detail}"
