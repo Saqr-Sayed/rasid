@@ -1,4 +1,4 @@
-use rune::{Cursor, Direction, El, FileDialogOptions, ScrollSpec, col, el, row, text, Tx};
+use rune::{Color, Cursor, Direction, El, FileDialogOptions, GridTrack, ScrollSpec, col, el, row, text, Tx};
 
 use super::common;
 use crate::data::Command;
@@ -7,27 +7,97 @@ use crate::logic::limits::{format_time_minute, parse_time_minute};
 use crate::theme::{parse_hex, Palette};
 use crate::{ListsTab, SettingsTab, State};
 
-fn section(key: &'static str, p: Palette, title: String, children: Vec<El>) -> El {
+fn section(
+    key: &'static str,
+    p: Palette,
+    title: String,
+    hint: Option<String>,
+    children: Vec<El>,
+) -> El {
+    let mut header = col()
+        .key(format!("{key}-header"))
+        .w_full()
+        .gap(4.0)
+        .child(
+            text(title)
+                .key(format!("{key}-title"))
+                .font(common::style(15.5, 800.0))
+                .color(p.ink),
+        );
+    if let Some(hint) = hint {
+        header = header.child(
+            text(hint)
+                .font(common::style(12.5, 500.0))
+                .color(p.ink_muted)
+                .wrap(),
+        );
+    }
     let mut c = col()
         .key(key)
         .w_full()
         .padding(20.0)
-        .gap(12.0)
+        .gap(14.0)
         .fill(p.surface)
         .border(1.0, p.border)
-        .radius(14.0)
+        .radius(16.0)
         .shadow(1.0, 2.0, p.shadow)
-        .shadow(2.0, 4.0, p.shadow)
-        .child(
-            text(title)
-                .key(format!("{key}-title"))
-                .font(common::style(17.0, 900.0))
-                .color(p.ink),
-        );
+        .child(header);
     for child in children {
         c = c.child(child);
     }
     c
+}
+
+fn divider(p: Palette) -> El {
+    el().w_full().h(1.0).fill(p.border.alpha(0.7))
+}
+
+fn labeled_group(key: &str, label: String, p: Palette, child: El) -> El {
+    col()
+        .key(format!("{key}-group"))
+        .gap(5.0)
+        .min_w(0.0)
+        .child(
+            text(label)
+                .key(format!("{key}-label"))
+                .font(common::style(12.0, 700.0))
+                .color(p.ink_muted),
+        )
+        .child(child)
+}
+
+fn setting_row(
+    key: &str,
+    label: String,
+    hint: Option<String>,
+    control: El,
+    p: Palette,
+) -> El {
+    let mut copy = col()
+        .grow(1.0)
+        .min_w(140.0)
+        .gap(3.0)
+        .child(
+            text(label)
+                .font(common::style(13.5, 700.0))
+                .color(p.ink),
+        );
+    if let Some(hint) = hint {
+        copy = copy.child(
+            text(hint)
+                .font(common::style(12.0, 500.0))
+                .color(p.ink_muted)
+                .wrap(),
+        );
+    }
+    row()
+        .key(key)
+        .w_full()
+        .center_y()
+        .gap(16.0)
+        .py(6.0)
+        .child(copy)
+        .child(control)
 }
 
 fn segmented(
@@ -38,9 +108,10 @@ fn segmented(
 ) -> El {
     let mut group = row()
         .gap(2.0)
-        .padding(4.0)
+        .padding(3.0)
         .radius(999.0)
-        .fill(p.surface_soft)
+        .fill(p.surface_soft.alpha(0.75))
+        .border(1.0, p.border)
         .center_y();
     let prefix_owned = key_prefix.to_string();
     for (value, label) in options {
@@ -340,11 +411,11 @@ fn schedule_editor(
         col()
             .key(format!("sched-editor-{tag}"))
             .w_full()
-            .padding(10.0)
-            .gap(6.0)
-            .radius(10.0)
-            .fill(p.surface)
-            .border(1.0, p.border)
+            .padding(12.0)
+            .gap(8.0)
+            .radius(12.0)
+            .fill(p.surface_soft.alpha(0.45))
+            .border(1.0, p.border.alpha(0.7))
             .child(
                 text(range_label)
                     .font(common::style(12.0, 700.0))
@@ -435,14 +506,14 @@ fn destructive_button(
 }
 
 fn goals_section(s: &State, p: Palette, lang: Lang) -> El {
-    let mut children = vec![
-        text(t(lang, "settings.goals.hint"))
-            .key("goals-hint")
-            .font(common::style(12.5, 500.0))
-            .color(p.ink_muted)
-            .wrap(),
-    ];
-    let mut kind_row = row().gap(2.0).padding(4.0).radius(999.0).fill(p.surface_soft).center_y();
+    let mut kind_row = row()
+        .key("goal-kind-group")
+        .gap(2.0)
+        .padding(3.0)
+        .radius(999.0)
+        .fill(p.surface_soft.alpha(0.75))
+        .border(1.0, p.border)
+        .center_y();
     for kind in ["app", "category", "site"] {
         let label = t(lang, &format!("settings.goals.kind.{kind}"));
         let active = s.goal_kind == kind;
@@ -453,7 +524,14 @@ fn goals_section(s: &State, p: Palette, lang: Lang) -> El {
             ),
         );
     }
-    let mut dir_row = row().gap(2.0).padding(4.0).radius(999.0).fill(p.surface_soft).center_y();
+    let mut dir_row = row()
+        .key("goal-dir-group")
+        .gap(2.0)
+        .padding(3.0)
+        .radius(999.0)
+        .fill(p.surface_soft.alpha(0.75))
+        .border(1.0, p.border)
+        .center_y();
     for dir in ["max", "min"] {
         let label = t(lang, &format!("settings.goals.direction.{dir}"));
         let active = s.goal_direction == dir;
@@ -464,43 +542,87 @@ fn goals_section(s: &State, p: Palette, lang: Lang) -> El {
             ),
         );
     }
+    let target_field = common::field(&s.goal_target, p, 34.0)
+        .key("goal-add-target")
+        .label(t(lang, "settings.goals.targetPlaceholder"))
+        .placeholder(t(lang, "settings.goals.targetPlaceholder"), p.ink_muted)
+        .on_edit(|s: &mut State| &mut s.goal_target)
+        .w_full();
+    let minutes_field = common::field(&s.goal_minutes, p, 34.0)
+        .key("goal-add-minutes")
+        .label(t(lang, "settings.goals.minutesPlaceholder"))
+        .placeholder(t(lang, "settings.goals.minutesPlaceholder"), p.ink_muted)
+        .on_edit(|s: &mut State| &mut s.goal_minutes)
+        .w_full();
     let add_row = row()
         .key("goal-add-row")
         .w_full()
         .flex_wrap()
-        .center_y()
-        .gap(8.0)
+        .items_end()
+        .gap(10.0)
         .child(
-            common::field(&s.goal_target, p, 34.0)
-                .key("goal-add-target")
-                .label(t(lang, "settings.goals.targetPlaceholder"))
-                .placeholder(t(lang, "settings.goals.targetPlaceholder"), p.ink_muted)
-                .on_edit(|s: &mut State| &mut s.goal_target)
-                .w(180.0)
-                .shrink(),
+            labeled_group(
+                "goal-target-field",
+                t(lang, "settings.goals.targetLabel"),
+                p,
+                target_field,
+            )
+            .grow(1.0)
+            .min_w(220.0),
         )
-        .child(kind_row)
         .child(
-            common::field(&s.goal_minutes, p, 34.0)
-                .key("goal-add-minutes")
-                .label(t(lang, "settings.goals.minutesPlaceholder"))
-                .placeholder(t(lang, "settings.goals.minutesPlaceholder"), p.ink_muted)
-                .on_edit(|s: &mut State| &mut s.goal_minutes)
-                .w(110.0)
-                .shrink(),
+            labeled_group(
+                "goal-minutes-field",
+                t(lang, "settings.goals.minutesLabel"),
+                p,
+                minutes_field,
+            )
+            .w(150.0)
+            .shrink(),
+        );
+    let kind_group = col()
+        .key("goal-kind-field")
+        .gap(5.0)
+        .child(
+            text(t(lang, "settings.goals.kindLabel"))
+                .key("goal-kind-field-label")
+                .font(common::style(12.0, 700.0))
+                .color(p.ink_muted),
         )
-        .child(dir_row)
+        .child(kind_row);
+    let dir_group = col()
+        .key("goal-dir-field")
+        .gap(5.0)
+        .child(
+            text(t(lang, "settings.goals.directionLabel"))
+                .key("goal-dir-field-label")
+                .font(common::style(12.0, 700.0))
+                .color(p.ink_muted),
+        )
+        .child(dir_row);
+    let options_row = row()
+        .key("goal-options-row")
+        .w_full()
+        .flex_wrap()
+        .items_end()
+        .gap(18.0)
+        .child(kind_group)
+        .child(dir_group);
+    let action_row = row()
+        .key("goal-add-actions")
+        .w_full()
+        .justify_end()
         .child(
             common::primary_button("goal-add", &t(lang, "settings.goals.add"), p)
                 .on_press(|s: &mut State| s.add_goal()),
         );
-    children.push(add_row);
 
+    let mut list_children = Vec::new();
     if s.snapshot.goals.is_empty() {
-        children.push(
+        list_children.push(
             text(t(lang, "settings.goals.empty"))
                 .key("goals-empty")
-                .font(common::style(12.5, 500.0))
+                .font(common::style(13.0, 500.0))
                 .color(p.ink_muted),
         );
     } else {
@@ -518,35 +640,53 @@ fn goals_section(s: &State, p: Palette, lang: Lang) -> El {
             };
             let kind_label = t(lang, &format!("settings.goals.kind.{}", goal.kind));
             let dir_label = t(lang, &format!("settings.goals.direction.{}", goal.direction));
-            let summary = tf_count(
-                lang,
-                "settings.goals.summary",
-                goal.minutes,
-                &[
-                    ("kind", &kind_label),
-                    ("target", &label),
-                    ("minutes", &num(lang, goal.minutes)),
-                    ("direction", &dir_label),
-                ],
+            let meta = format!(
+                "{} {} · {}",
+                num(lang, goal.minutes),
+                t(lang, "settings.goals.minutesPlaceholder"),
+                dir_label
             );
             let target_c = goal.target.clone();
             let remove_key = format!("goal-remove-{key}");
             let armed = s.pending_confirm.as_deref() == Some(remove_key.as_str());
-            children.push(
+            list_children.push(
                 row()
                     .key(format!("goal-row-{key}"))
                     .w_full()
                     .center_y()
-                    .gap(8.0)
-                    .padding(8.0)
-                    .radius(10.0)
-                    .fill(p.surface_soft.alpha(0.4))
+                    .gap(10.0)
+                    .padding(10.0)
+                    .radius(12.0)
+                    .fill(p.surface_soft.alpha(0.45))
                     .child(
-                        text(summary)
-                            .font(common::style(13.0, 600.0))
-                            .color(p.ink)
+                        el()
+                            .px(8.0)
+                            .py(3.0)
+                            .radius(6.0)
+                            .fill(p.surface_soft)
+                            .border(1.0, p.border)
+                            .child(
+                                text(kind_label)
+                                    .font(common::style(11.0, 700.0))
+                                    .color(p.ink_muted),
+                            ),
+                    )
+                    .child(
+                        col()
                             .grow(1.0)
-                            .wrap(),
+                            .min_w(0.0)
+                            .gap(2.0)
+                            .child(
+                                text(label)
+                                    .font(common::style(13.5, 700.0))
+                                    .color(p.ink)
+                                    .truncate(),
+                            )
+                            .child(
+                                text(meta)
+                                    .font(common::style(12.0, 500.0))
+                                    .color(p.ink_muted),
+                            ),
                     )
                     .child(destructive_button(
                         remove_key,
@@ -559,54 +699,87 @@ fn goals_section(s: &State, p: Palette, lang: Lang) -> El {
             );
         }
     }
-    section("settings-goals", p, t(lang, "settings.section.goals"), children)
+
+    col()
+        .key("settings-goals")
+        .w_full()
+        .gap(14.0)
+        .child(section(
+            "goal-add-card",
+            p,
+            t(lang, "settings.goals.addTitle"),
+            Some(t(lang, "settings.goals.hint")),
+            vec![add_row, options_row, action_row],
+        ))
+        .child(section(
+            "goal-list-card",
+            p,
+            t(lang, "settings.goals.currentTitle"),
+            None,
+            list_children,
+        ))
 }
 
 fn categories_section(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
-    let mut children = vec![
-        text(t(lang, "settings.categories.hint"))
-            .key("cat-hint")
-            .font(common::style(12.5, 500.0))
-            .color(p.ink_muted)
-            .wrap(),
-        text(t(lang, "settings.categories.reclassifyNotice"))
-            .key("cat-notice")
-            .font(common::style(12.5, 700.0))
-            .color(p.danger)
-            .wrap(),
-    ];
-
+    let add_name = common::field(&s.add_cat_name, p, 34.0)
+        .key("cat-add-name")
+        .label(t(lang, "settings.categories.name"))
+        .placeholder(t(lang, "settings.categories.name"), p.ink_muted)
+        .on_edit(|s: &mut State| &mut s.add_cat_name)
+        .w_full();
+    let add_color = common::field(&s.add_cat_color, p, 34.0)
+        .key("cat-add-color")
+        .label(t(lang, "settings.categories.color"))
+        .dir(Direction::Ltr)
+        .placeholder("#8c8199", p.ink_muted)
+        .on_edit(|s: &mut State| &mut s.add_cat_color)
+        .w_full();
     let add_row = row()
         .key("cat-add-row")
         .w_full()
-        .gap(8.0)
-        .center_y()
+        .flex_wrap()
+        .items_end()
+        .gap(10.0)
         .child(
-            common::field(&s.add_cat_name, p, 34.0)
-                .key("cat-add-name")
-                .label(t(lang, "settings.categories.name"))
-                .placeholder(t(lang, "settings.categories.name"), p.ink_muted)
-                .on_edit(|s: &mut State| &mut s.add_cat_name)
-                .grow(1.0)
-                .min_w(140.0),
+            labeled_group(
+                "cat-add-name-field",
+                t(lang, "settings.categories.name"),
+                p,
+                add_name,
+            )
+            .grow(1.0)
+            .min_w(180.0),
         )
         .child(
-            common::field(&s.add_cat_color, p, 34.0)
-                .key("cat-add-color")
-                .label(t(lang, "settings.categories.color"))
-                .dir(Direction::Ltr)
-                .placeholder("#8c8199", p.ink_muted)
-                .on_edit(|s: &mut State| &mut s.add_cat_color)
-                .w(110.0)
-                .shrink(),
+            labeled_group(
+                "cat-add-color-field",
+                t(lang, "settings.categories.color"),
+                p,
+                add_color,
+            )
+            .w(140.0)
+            .shrink(),
         )
         .child(
-            common::primary_button("cat-add", &t(lang, "settings.categories.new"), p)
+            common::primary_button("cat-add", &t(lang, "settings.categories.add"), p)
                 .on_press(add_category),
         );
-    children.push(add_row);
+    let add_card = section(
+        "cat-add-card",
+        p,
+        t(lang, "settings.categories.new"),
+        Some(t(lang, "settings.categories.hint")),
+        vec![add_row],
+    );
 
-    let mut field_row = row().gap(2.0).padding(4.0).radius(999.0).fill(p.surface_soft).center_y();
+    let mut field_row = row()
+        .key("rule-field-group")
+        .gap(2.0)
+        .padding(3.0)
+        .radius(999.0)
+        .fill(p.surface_soft.alpha(0.75))
+        .border(1.0, p.border)
+        .center_y();
     for field in ["app", "site", "title"] {
         let label = t(lang, &format!("settings.rules.field.{field}"));
         let active = s.rule_field == field;
@@ -617,74 +790,102 @@ fn categories_section(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
             ),
         );
     }
-    let rules_editor = col()
-        .key("settings-rules")
+    let category_field = common::field(&s.rule_category, p, 34.0)
+        .key("rule-category")
+        .label(t(lang, "settings.rules.categoryPlaceholder"))
+        .placeholder(t(lang, "settings.rules.categoryPlaceholder"), p.ink_muted)
+        .on_edit(|s: &mut State| &mut s.rule_category)
+        .w_full();
+    let pattern_field = common::field(&s.rule_pattern, p, 34.0)
+        .key("rule-pattern")
+        .label(t(lang, "settings.rules.patternPlaceholder"))
+        .placeholder(t(lang, "settings.rules.patternPlaceholder"), p.ink_muted)
+        .on_edit(|s: &mut State| &mut s.rule_pattern)
+        .w_full();
+    let priority_field = common::field(&s.rule_priority, p, 34.0)
+        .key("rule-priority")
+        .label(t(lang, "settings.rules.priorityPlaceholder"))
+        .placeholder("0", p.ink_muted)
+        .on_edit(|s: &mut State| &mut s.rule_priority)
+        .w_full();
+    let rule_row = row()
+        .key("rule-add-row")
         .w_full()
-        .padding(12.0)
+        .flex_wrap()
+        .items_end()
+        .gap(10.0)
+        .child(
+            labeled_group(
+                "rule-category-field",
+                t(lang, "settings.rules.categoryPlaceholder"),
+                p,
+                category_field,
+            )
+            .w(170.0)
+            .shrink(),
+        )
+        .child(
+            col()
+                .key("rule-field-wrap")
+                .gap(5.0)
+                .child(
+                    text(t(lang, "settings.rules.fieldLabel"))
+                        .key("rule-field-label")
+                        .font(common::style(12.0, 700.0))
+                        .color(p.ink_muted),
+                )
+                .child(field_row),
+        )
+        .child(
+            labeled_group(
+                "rule-pattern-field",
+                t(lang, "settings.rules.patternPlaceholder"),
+                p,
+                pattern_field,
+            )
+            .grow(1.0)
+            .min_w(200.0),
+        )
+        .child(
+            labeled_group(
+                "rule-priority-field",
+                t(lang, "settings.rules.priorityPlaceholder"),
+                p,
+                priority_field,
+            )
+            .w(96.0)
+            .shrink(),
+        );
+    let rule_actions = row()
+        .key("rule-actions-row")
+        .w_full()
+        .center_y()
         .gap(8.0)
-        .radius(12.0)
-        .fill(p.surface_soft.alpha(0.35))
-        .child(
-            text(t(lang, "settings.rules.title"))
-                .font(common::style(14.0, 800.0))
-                .color(p.ink),
-        )
-        .child(
-            text(t(lang, "settings.rules.hint"))
-                .font(common::style(12.0, 500.0))
-                .color(p.ink_muted)
-                .wrap(),
-        )
         .child(
             row()
-                .key("rule-add-row")
-                .w_full()
-                .flex_wrap()
+                .key("rule-regex-toggle")
+                .padding(3.0)
+                .radius(999.0)
+                .fill(p.surface_soft.alpha(0.75))
+                .border(1.0, p.border)
                 .center_y()
-                .gap(6.0)
-                .child(
-                    common::field(&s.rule_category, p, 34.0)
-                        .key("rule-category")
-                        .label(t(lang, "settings.rules.categoryPlaceholder"))
-                        .placeholder(t(lang, "settings.rules.categoryPlaceholder"), p.ink_muted)
-                        .on_edit(|s: &mut State| &mut s.rule_category)
-                        .w(140.0)
-                        .shrink(),
-                )
-                .child(field_row)
-                .child(
-                    common::field(&s.rule_pattern, p, 34.0)
-                        .key("rule-pattern")
-                        .label(t(lang, "settings.rules.patternPlaceholder"))
-                        .placeholder(t(lang, "settings.rules.patternPlaceholder"), p.ink_muted)
-                        .on_edit(|s: &mut State| &mut s.rule_pattern)
-                        .w(180.0)
-                        .shrink(),
-                )
                 .child(
                     common::pill("rule-regex", &t(lang, "settings.rules.regex"), s.rule_regex, p)
                         .on_press(|s: &mut State| s.rule_regex = !s.rule_regex),
-                )
-                .child(
-                    common::field(&s.rule_priority, p, 34.0)
-                        .key("rule-priority")
-                        .label(t(lang, "settings.rules.priorityPlaceholder"))
-                        .placeholder("0", p.ink_muted)
-                        .on_edit(|s: &mut State| &mut s.rule_priority)
-                        .w(76.0)
-                        .shrink(),
-                )
-                .child(
-                    common::primary_button("rule-add", &t(lang, "settings.rules.add"), p)
-                        .on_press(|s: &mut State| s.add_category_rule()),
                 ),
+        )
+        .child(el().grow(1.0))
+        .child(
+            common::primary_button("rule-add", &t(lang, "settings.rules.add"), p)
+                .on_press(|s: &mut State| s.add_category_rule()),
         );
-    let mut rules_editor = rules_editor;
+
+    let mut rule_children = vec![rule_row, rule_actions];
     if s.snapshot.category_rules.is_empty() {
-        rules_editor = rules_editor.child(
+        rule_children.push(
             text(t(lang, "settings.rules.empty"))
                 .key("rules-empty")
-                .font(common::style(12.0, 500.0))
+                .font(common::style(12.5, 500.0))
                 .color(p.ink_muted),
         );
     } else {
@@ -703,15 +904,15 @@ fn categories_section(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
             let id_c = *id;
             let remove_key = format!("rule-remove-{id}");
             let armed = s.pending_confirm.as_deref() == Some(remove_key.as_str());
-            rules_editor = rules_editor.child(
+            rule_children.push(
                 row()
                     .key(format!("rule-row-{id}"))
                     .w_full()
                     .center_y()
                     .gap(8.0)
-                    .padding(6.0)
-                    .radius(8.0)
-                    .fill(p.surface)
+                    .padding(10.0)
+                    .radius(10.0)
+                    .fill(p.surface_soft.alpha(0.45))
                     .child(
                         text(summary)
                             .font(common::style(12.5, 600.0))
@@ -730,14 +931,51 @@ fn categories_section(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
             );
         }
     }
-    children.push(rules_editor);
+    let rules_card = section(
+        "settings-rules",
+        p,
+        t(lang, "settings.rules.title"),
+        Some(t(lang, "settings.rules.hint")),
+        rule_children,
+    );
+
+    let mut content = vec![
+        add_card,
+        rules_card,
+        col()
+            .key("cat-list-header")
+            .w_full()
+            .gap(4.0)
+            .child(
+                text(t(lang, "settings.categories.listTitle"))
+                    .key("cat-list-title")
+                    .font(common::style(14.5, 800.0))
+                    .color(p.ink),
+            )
+            .child(
+                text(t(lang, "settings.categories.reclassifyNotice"))
+                    .key("cat-notice")
+                    .font(common::style(12.0, 600.0))
+                    .color(p.accent_2)
+                    .wrap(),
+            ),
+    ];
 
     if s.snapshot.categories.is_empty() {
-        children.push(
-            text(t(lang, "settings.categories.empty"))
-                .key("cat-empty")
-                .font(common::style(12.0, 500.0))
-                .color(p.ink_muted),
+        content.push(
+            col()
+                .key("cat-empty-card")
+                .w_full()
+                .padding(20.0)
+                .radius(16.0)
+                .fill(p.surface.alpha(0.6))
+                .border(1.0, p.border)
+                .child(
+                    text(t(lang, "settings.categories.empty"))
+                        .key("cat-empty")
+                        .font(common::style(13.0, 500.0))
+                        .color(p.ink_muted),
+                ),
         );
     }
 
@@ -752,8 +990,8 @@ fn categories_section(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
         let effective_hex = swatch_color.hex()[..7].to_string();
         let swatch = el()
             .key(format!("cat-swatch-{id}"))
-            .size(26.0, 26.0)
-            .radius(8.0)
+            .size(28.0, 28.0)
+            .radius(9.0)
             .fill(swatch_color)
             .shrink();
         let rename_key = format!("cat-rename-{id}");
@@ -764,8 +1002,9 @@ fn categories_section(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
             &rename_key,
             &display_name,
             p,
-            Some(160.0),
+            None,
         )
+        .w_full()
         .on_submit(move |s: &mut State, _tx| save_cat_rename(s, id));
         let color_input = map_field(
             s,
@@ -773,7 +1012,7 @@ fn categories_section(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
             &color_key,
             &effective_hex,
             p,
-            Some(104.0),
+            Some(110.0),
         )
         .dir(Direction::Ltr)
         .on_submit(move |s: &mut State, _tx| save_cat_color(s, id));
@@ -786,34 +1025,23 @@ fn categories_section(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
             .map(|(_, m)| m.len())
             .unwrap_or(0);
         let open = s.open_members == Some(id);
-        let mut top = row()
+        let mut header = row()
             .w_full()
             .center_y()
             .gap(10.0)
             .child(swatch)
             .child(
-                text(display_name)
-                    .font(common::style(14.0, 700.0))
+                text(display_name.clone())
+                    .font(common::style(15.5, 800.0))
                     .color(p.ink)
-                    .w(140.0)
-                    .shrink()
+                    .grow(1.0)
+                    .min_w(0.0)
                     .truncate(),
             )
-            .child(rename_input)
-            .child(
-                common::text_button(format!("cat-rename-save-{id}"), "✓", p, false)
-                    .on_press(move |s: &mut State| save_cat_rename(s, id)),
-            )
-            .child(color_input)
-            .child(
-                common::text_button(format!("cat-color-save-{id}"), "✓", p, false)
-                    .on_press(move |s: &mut State| save_cat_color(s, id)),
-            )
-            .child(el().grow(1.0))
             .child(
                 common::text_button(
                     format!("cat-members-{id}"),
-                    &format!("{} ({members_count})", t(lang, "settings.categories.members")),
+                    &format!("{} ({})", t(lang, "settings.categories.members"), members_count),
                     p,
                     false,
                 )
@@ -824,7 +1052,7 @@ fn categories_section(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
         if c.is_deletable == 1 {
             let del_key = format!("cat-del-{id}");
             let armed = s.pending_confirm.as_deref() == Some(del_key.as_str());
-            top = top.child(destructive_button(
+            header = header.child(destructive_button(
                 del_key,
                 &t(lang, "settings.categories.delete"),
                 p,
@@ -837,34 +1065,70 @@ fn categories_section(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
             ));
         }
 
-        let mut cat_col = col()
-            .key(format!("cat-row-{id}"))
+        let edit_row = row()
+            .key(format!("cat-edit-row-{id}"))
             .w_full()
-            .padding(12.0)
+            .items_end()
             .gap(10.0)
-            .radius(12.0)
-            .fill(p.surface_soft.alpha(0.4))
-            .child(top);
+            .child(
+                labeled_group(
+                    &format!("cat-rename-field-{id}"),
+                    t(lang, "settings.categories.name"),
+                    p,
+                    rename_input,
+                )
+                .grow(1.0)
+                .min_w(160.0),
+            )
+            .child(
+                labeled_group(
+                    &format!("cat-color-field-{id}"),
+                    t(lang, "settings.categories.color"),
+                    p,
+                    color_input,
+                )
+                .shrink(),
+            )
+            .child(
+                common::text_button(
+                    format!("cat-rename-save-{id}"),
+                    &t(lang, "settings.save"),
+                    p,
+                    false,
+                )
+                .on_press(move |s: &mut State| {
+                    save_cat_rename(s, id);
+                    save_cat_color(s, id);
+                }),
+            );
 
         let cat_name = c.name.clone();
         let limit_key = format!("list-limit-category-{cat_name}");
         let limit = s.limit_for("category", &cat_name);
         let used = used_minutes(s, "category", &cat_name);
+        let limit_input = map_field(
+            s,
+            MapKind::Row,
+            &limit_key,
+            &t(lang, "settings.categories.limitPlaceholder"),
+            p,
+            Some(110.0),
+        )
+        .key(format!("cat-limit-input-{id}"));
         let mut limit_row = row()
+            .key(format!("cat-limit-row-{id}"))
             .w_full()
             .flex_wrap()
-            .center_y()
-            .gap(6.0)
+            .items_end()
+            .gap(8.0)
             .child(
-                map_field(
-                    s,
-                    MapKind::Row,
-                    &limit_key,
-                    &t(lang, "settings.categories.limitPlaceholder"),
+                labeled_group(
+                    &format!("cat-limit-field-{id}"),
+                    t(lang, "settings.categories.limitLabel"),
                     p,
-                    Some(100.0),
+                    limit_input,
                 )
-                .key(format!("cat-limit-input-{id}")),
+                .shrink(),
             )
             .child(
                 common::text_button(
@@ -888,7 +1152,8 @@ fn categories_section(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
                         &[("used", &num(lang, used)), ("max", &num(lang, max))],
                     ))
                     .font(common::style(12.5, if used > max { 700.0 } else { 500.0 }))
-                    .color(if used > max { p.danger } else { p.ink_muted }),
+                    .color(if used > max { p.danger } else { p.ink_muted })
+                    .pb(6.0),
                 )
                 .child(
                     common::text_button(
@@ -906,7 +1171,20 @@ fn categories_section(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
                     }),
                 );
         }
-        cat_col = cat_col.child(limit_row);
+
+        let mut cat_col = col()
+            .key(format!("cat-row-{id}"))
+            .w_full()
+            .padding(20.0)
+            .gap(12.0)
+            .radius(16.0)
+            .fill(p.surface)
+            .border(1.0, p.border)
+            .shadow(1.0, 2.0, p.shadow)
+            .child(header)
+            .child(edit_row)
+            .child(divider(p))
+            .child(limit_row);
         if let Some(editor) = schedule_editor(s, p, lang, "category", &cat_name, &format!("cat-{id}")) {
             cat_col = cat_col.child(editor);
         }
@@ -917,9 +1195,9 @@ fn categories_section(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
                 .w_full()
                 .padding(12.0)
                 .gap(8.0)
-                .radius(10.0)
-                .fill(p.surface)
-                .border(1.0, p.border);
+                .radius(12.0)
+                .fill(p.surface_soft.alpha(0.45))
+                .border(1.0, p.border.alpha(0.7));
             let members: Vec<(String, String)> = s
                 .snapshot
                 .members
@@ -943,13 +1221,14 @@ fn categories_section(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
                         .gap(8.0)
                         .child(
                             el()
-                                .px(6.0)
+                                .px(7.0)
                                 .py(2.0)
-                                .radius(5.0)
-                                .fill(p.surface_soft)
+                                .radius(6.0)
+                                .fill(p.surface)
+                                .border(1.0, p.border)
                                 .child(
                                     text(kind_label)
-                                        .font(common::style(11.5, 700.0))
+                                        .font(common::style(11.0, 700.0))
                                         .color(p.ink_muted),
                                 ),
                         )
@@ -980,9 +1259,13 @@ fn categories_section(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
 
             let is_site = s.member_site.contains(&id.to_string());
             let member_key = format!("member-target-{id}");
-            let add_member_row = row()
-                .w_full()
-                .gap(6.0)
+            let kind_toggle = row()
+                .key(format!("cat-member-kind-{id}"))
+                .gap(2.0)
+                .padding(3.0)
+                .radius(999.0)
+                .fill(p.surface)
+                .border(1.0, p.border)
                 .center_y()
                 .child(
                     common::pill(
@@ -1005,15 +1288,24 @@ fn categories_section(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
                     .on_press(move |s: &mut State| {
                         s.member_site.insert(id.to_string());
                     }),
+                );
+            let add_member_row = row()
+                .key(format!("cat-member-add-row-{id}"))
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(kind_toggle)
+                .child(
+                    map_field(
+                        s,
+                        MapKind::Member,
+                        &member_key,
+                        &t(lang, "settings.categories.placeholder.target"),
+                        p,
+                        None,
+                    )
+                    .min_w(160.0),
                 )
-                .child(map_field(
-                    s,
-                    MapKind::Member,
-                    &member_key,
-                    &t(lang, "settings.categories.placeholder.target"),
-                    p,
-                    None,
-                ))
                 .child(
                     common::primary_button(
                         format!("cat-member-add-{id}"),
@@ -1025,10 +1317,10 @@ fn categories_section(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
             member_panel = member_panel.child(add_member_row);
             cat_col = cat_col.child(member_panel);
         }
-        children.push(cat_col);
+        content.push(cat_col);
     }
 
-    section("settings-categories", p, t(lang, "settings.section.categories"), children)
+    col().key("settings-categories").w_full().gap(14.0).children(content)
 }
 
 fn list_row(
@@ -1046,67 +1338,60 @@ fn list_row(
     let target_owned = target.to_string();
     let display_owned = display.to_string();
 
-    let mut top = row()
-        .w_full()
+    let mut identity = row()
+        .gap(6.0)
         .center_y()
-        .gap(8.0)
         .child(
             text(target.to_string())
                 .dir(Direction::Ltr)
                 .font(common::style(11.5, 500.0))
                 .color(p.ink_muted)
-                .max_w(300.0)
-                .truncate(),
-        )
-        .child(
-            text(display.to_string())
-                .font(common::style(14.0, 700.0))
-                .color(p.ink)
-                .grow(1.0)
                 .truncate(),
         );
     if ignored {
-        top = top.child(
-            text(t(lang, "settings.lists.ignored"))
-                .font(common::style(12.0, 700.0))
-                .color(p.ink_muted),
+        identity = identity.child(
+            el()
+                .key(format!("list-status-{kind}-{target}"))
+                .px(7.0)
+                .py(2.0)
+                .radius(6.0)
+                .fill(p.surface_soft)
+                .border(1.0, p.border)
+                .child(
+                    text(t(lang, "settings.lists.ignored"))
+                        .font(common::style(11.0, 700.0))
+                        .color(p.ink_muted),
+                ),
         );
     }
+    let mut header = row()
+        .key(format!("list-header-{kind}-{target}"))
+        .w_full()
+        .center_y()
+        .gap(12.0)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(3.0)
+                .child(
+                    text(display.to_string())
+                        .font(common::style(14.5, 800.0))
+                        .color(p.ink)
+                        .truncate(),
+                )
+                .child(identity),
+        );
 
     let rename_key = format!("list-rename-{kind}-{target}");
     let limit_key = format!("list-limit-{kind}-{target}");
     let cat_key = format!("list-cat-{kind}-{target}");
 
-    let mut actions1 = row()
-        .w_full()
-        .flex_wrap()
-        .center_y()
-        .gap(6.0)
-        .child(map_field(
-            s,
-            MapKind::Row,
-            &rename_key,
-            &display_owned,
-            p,
-            Some(160.0),
-        ))
-        .child(
-            common::text_button(
-                format!("list-rename-save-{kind}-{target}"),
-                &t(lang, "settings.lists.rename"),
-                p,
-                false,
-            )
-            .on_press({
-                let kind = kind.to_string();
-                let target = target_owned.clone();
-                move |s: &mut State| rename_row(s, &kind, &target)
-            }),
-        );
+    let mut header_actions = row().gap(6.0).center_y().flex_wrap();
     if override_exists {
         let kind_revert = kind.to_string();
         let target_revert = target_owned.clone();
-        actions1 = actions1.child(
+        header_actions = header_actions.child(
             common::text_button(
                 format!("list-revert-{kind}-{target}"),
                 &t(lang, "settings.lists.revert"),
@@ -1126,7 +1411,7 @@ fn list_row(
     if ignored {
         let kind = kind.to_string();
         let target = target_owned.clone();
-        actions1 = actions1.child(
+        header_actions = header_actions.child(
             common::text_button(
                 format!("list-restore-{kind}-{target}"),
                 &t(lang, "settings.lists.restore"),
@@ -1141,11 +1426,11 @@ fn list_row(
     } else {
         let kind_ignore = kind.to_string();
         let target_ignore = target_owned.clone();
-        actions1 = actions1
+        header_actions = header_actions
             .child(
                 common::text_button(
                     format!("list-ignore-{kind}-{target}"),
-                    &t(lang, "settings.lists.ignored"),
+                    &t(lang, "settings.lists.ignore"),
                     p,
                     false,
                 )
@@ -1171,22 +1456,105 @@ fn list_row(
                 }),
             );
     }
+    header = header.child(header_actions);
 
-    let mut actions2 = row()
+    let rename_input = map_field(
+        s,
+        MapKind::Row,
+        &rename_key,
+        &display_owned,
+        p,
+        None,
+    );
+    let rename_group = labeled_group(
+        &format!("list-rename-field-{kind}-{target}"),
+        t(lang, "settings.lists.displayName"),
+        p,
+        row()
+            .w_full()
+            .gap(6.0)
+            .items_center()
+            .child(rename_input)
+            .child(
+                common::text_button(
+                    format!("list-rename-save-{kind}-{target}"),
+                    &t(lang, "settings.save"),
+                    p,
+                    false,
+                )
+                .on_press({
+                    let kind = kind.to_string();
+                    let target = target_owned.clone();
+                    move |s: &mut State| rename_row(s, &kind, &target)
+                }),
+            ),
+    )
+    .grow(1.0)
+    .min_w(220.0);
+
+    let mut category_group = None;
+    if !ignored {
+        let category_input = map_field(
+            s,
+            MapKind::Row,
+            &cat_key,
+            &t(lang, "settings.lists.categoryPlaceholder"),
+            p,
+            None,
+        );
+        category_group = Some(
+            labeled_group(
+                &format!("list-cat-field-{kind}-{target}"),
+                t(lang, "settings.lists.categoryLabel"),
+                p,
+                row()
+                    .w_full()
+                    .gap(6.0)
+                    .items_center()
+                    .child(category_input)
+                    .child(
+                        common::text_button(
+                            format!("list-cat-add-{kind}-{target}"),
+                            &t(lang, "settings.lists.addToCategory"),
+                            p,
+                            false,
+                        )
+                        .on_press({
+                            let kind = kind.to_string();
+                            let target = target_owned.clone();
+                            move |s: &mut State| categorize_row(s, &kind, &target)
+                        }),
+                    ),
+            )
+            .grow(1.0)
+            .min_w(220.0),
+        );
+    }
+    let mut edit_row = row()
+        .key(format!("list-edit-row-{kind}-{target}"))
         .w_full()
         .flex_wrap()
-        .center_y()
+        .items_end()
+        .gap(12.0)
+        .child(rename_group);
+    if let Some(group) = category_group {
+        edit_row = edit_row.child(group);
+    }
+
+    let limit_input = map_field(
+        s,
+        MapKind::Row,
+        &limit_key,
+        &t(lang, "settings.lists.limitPlaceholder"),
+        p,
+        Some(110.0),
+    );
+    let mut limit_controls = row()
+        .w_full()
+        .flex_wrap()
+        .items_center()
         .gap(6.0)
-        .child(
-            map_field(
-                s,
-                MapKind::Row,
-                &limit_key,
-                &t(lang, "settings.lists.limitPlaceholder"),
-                p,
-                Some(100.0),
-            ),
-        )
+        .child(limit_input)
         .child(
             common::text_button(
                 format!("list-limit-save-{kind}-{target}"),
@@ -1201,7 +1569,7 @@ fn list_row(
             }),
         );
     if let Some(max) = limit {
-        actions2 = actions2
+        limit_controls = limit_controls
             .child(
                 text(tf_count(
                     lang,
@@ -1228,41 +1596,26 @@ fn list_row(
                 }),
             );
     }
-    if !ignored {
-        actions2 = actions2
-            .child(map_field(
-                s,
-                MapKind::Row,
-                &cat_key,
-                &t(lang, "settings.lists.categoryPlaceholder"),
-                p,
-                Some(130.0),
-            ))
-            .child(
-                common::text_button(
-                    format!("list-cat-add-{kind}-{target}"),
-                    &t(lang, "settings.lists.addToCategory"),
-                    p,
-                    false,
-                )
-                .on_press({
-                    let kind = kind.to_string();
-                    let target = target_owned.clone();
-                    move |s: &mut State| categorize_row(s, &kind, &target)
-                }),
-            );
-    }
+    let limit_group = labeled_group(
+        &format!("list-limit-field-{kind}-{target}"),
+        t(lang, "settings.lists.limitLabel"),
+        p,
+        limit_controls,
+    );
 
     let mut row_card = col()
         .key(format!("list-row-{kind}-{target}"))
         .w_full()
-        .padding(12.0)
-        .gap(8.0)
-        .radius(12.0)
-        .fill(p.surface_soft.alpha(if ignored { 0.25 } else { 0.4 }))
-        .child(top)
-        .child(actions1)
-        .child(actions2);
+        .padding(16.0)
+        .gap(10.0)
+        .radius(16.0)
+        .fill(p.surface.alpha(if ignored { 0.6 } else { 1.0 }))
+        .border(1.0, p.border)
+        .shadow(1.0, 2.0, p.shadow)
+        .child(header)
+        .child(divider(p))
+        .child(edit_row)
+        .child(limit_group);
     let tag = format!("{kind}-{target}");
     if let Some(editor) = schedule_editor(s, p, lang, kind, target, &tag) {
         row_card = row_card.child(editor);
@@ -1275,9 +1628,11 @@ fn lists_section(s: &State, p: Palette, lang: Lang) -> El {
     let tabs = row()
         .key("lists-tabs")
         .gap(2.0)
-        .padding(4.0)
+        .padding(3.0)
         .radius(999.0)
-        .fill(p.surface_soft)
+        .fill(p.surface_soft.alpha(0.75))
+        .border(1.0, p.border)
+        .center_y()
         .child(
             common::pill(
                 "lists-tab-apps",
@@ -1303,12 +1658,30 @@ fn lists_section(s: &State, p: Palette, lang: Lang) -> El {
             }),
         );
 
-    let search = common::field(&s.settings_search, p, 36.0)
+    let search = common::field(&s.settings_search, p, 34.0)
         .key("settings-search")
         .label(t(lang, "settings.lists.search"))
         .placeholder(t(lang, "settings.lists.search"), p.ink_muted)
         .on_edit(|s: &mut State| &mut s.settings_search)
-        .on_input_change(|_s: &mut State, tx: &mut Tx| tx.instant());
+        .on_input_change(|_s: &mut State, tx: &mut Tx| tx.instant())
+        .grow(1.0)
+        .min_w(220.0);
+
+    let controls = row()
+        .key("lists-controls")
+        .w_full()
+        .flex_wrap()
+        .center_y()
+        .gap(10.0)
+        .child(tabs)
+        .child(search);
+    let toolbar = section(
+        "lists-toolbar",
+        p,
+        t(lang, "settings.section.lists"),
+        None,
+        vec![controls],
+    );
 
     let needle = s.settings_search.text.trim().to_lowercase();
     let source: Vec<(String, String)> = if is_apps {
@@ -1327,7 +1700,7 @@ fn lists_section(s: &State, p: Palette, lang: Lang) -> El {
         .collect();
 
     let kind = if is_apps { "app" } else { "site" };
-    let mut children = vec![tabs, search];
+    let mut content = vec![];
     if filtered.is_empty() {
         let key = if total == 0 {
             if is_apps {
@@ -1338,20 +1711,27 @@ fn lists_section(s: &State, p: Palette, lang: Lang) -> El {
         } else {
             "settings.lists.noResults"
         };
-        children.push(
-            text(t(lang, key))
-                .key("lists-empty")
-                .font(common::style(13.5, 500.0))
-                .color(p.ink_muted)
-                .padding(8.0),
+        content.push(
+            col()
+                .key("lists-empty-card")
+                .w_full()
+                .padding(20.0)
+                .radius(16.0)
+                .fill(p.surface.alpha(0.6))
+                .border(1.0, p.border)
+                .child(
+                    text(t(lang, key))
+                        .key("lists-empty")
+                        .font(common::style(13.5, 500.0))
+                        .color(p.ink_muted),
+                ),
         );
     } else {
         for (id, display) in &filtered {
-            children.push(list_row(s, p, lang, kind, id, display));
+            content.push(list_row(s, p, lang, kind, id, display));
         }
     }
 
-    // Archived section for the current tab's kind.
     let archived: Vec<(String, String)> = s
         .snapshot
         .archived
@@ -1377,14 +1757,21 @@ fn lists_section(s: &State, p: Palette, lang: Lang) -> El {
                 t(lang, "settings.lists.archivedSection"),
                 archived.len()
             ))
-            .font(common::style(13.0, 700.0))
+            .font(common::style(13.5, 700.0))
             .color(p.ink_muted),
         );
-    children.push(el().key("lists-divider").w_full().h(1.0).fill(p.border));
-    children.push(archived_head);
+    let mut archived_card = col()
+        .key("lists-archived")
+        .w_full()
+        .padding(14.0)
+        .gap(8.0)
+        .radius(16.0)
+        .fill(p.surface.alpha(0.75))
+        .border(1.0, p.border)
+        .child(archived_head);
     if s.archived_open {
         if archived.is_empty() {
-            children.push(
+            archived_card = archived_card.child(
                 text(t(lang, "settings.lists.emptyArchived"))
                     .key("lists-empty-archived")
                     .font(common::style(13.0, 500.0))
@@ -1395,15 +1782,15 @@ fn lists_section(s: &State, p: Palette, lang: Lang) -> El {
             for (k, target) in archived {
                 let target_del = target.clone();
                 let kind_del = k.clone();
-                children.push(
+                archived_card = archived_card.child(
                     row()
                         .key(format!("archived-{k}-{target}"))
                         .w_full()
                         .center_y()
                         .gap(8.0)
-                        .padding(6.0)
-                        .radius(8.0)
-                        .fill(p.surface_soft.alpha(0.35))
+                        .padding(8.0)
+                        .radius(10.0)
+                        .fill(p.surface_soft.alpha(0.45))
                         .child(
                             text(target.clone())
                                 .font(common::style(13.0, 600.0))
@@ -1430,10 +1817,15 @@ fn lists_section(s: &State, p: Palette, lang: Lang) -> El {
             }
         }
     }
+    content.push(archived_card);
 
-    section("settings-lists", p, t(lang, "settings.section.lists"), children)
+    col()
+        .key("settings-lists")
+        .w_full()
+        .gap(12.0)
+        .child(toolbar)
+        .children(content)
 }
-
 
 fn data_field(key: &str, label: String, field: El, p: Palette, grow: bool, width: Option<f32>) -> El {
     let mut group = col()
@@ -1481,13 +1873,13 @@ fn dialog_options(title: String, current: &str, default_name: &str, filter: &str
 }
 
 fn data_section(s: &State, p: Palette, lang: Lang) -> El {
-    let mut children = vec![];
     let backup_field = common::field(&s.backup_path, p, 34.0)
         .key("data-backup-path")
         .dir(Direction::Ltr)
         .label(t(lang, "settings.data.backupPlaceholder"))
         .placeholder(t(lang, "settings.data.backupPlaceholder"), p.ink_muted)
-        .on_edit(|s: &mut State| &mut s.backup_path);
+        .on_edit(|s: &mut State| &mut s.backup_path)
+        .w_full();
     let backup_row = row()
         .key("data-backup-row")
         .w_full()
@@ -1519,31 +1911,44 @@ fn data_section(s: &State, p: Palette, lang: Lang) -> El {
                         }
                     });
                 }),
-        )
+        );
+    let backup_actions = row()
+        .key("data-backup-actions")
+        .w_full()
+        .justify_end()
         .child(
             common::primary_button("data-backup", &t(lang, "settings.data.backup"), p)
                 .on_press(|s: &mut State| s.backup_database()),
         );
-    children.push(backup_row);
+    let backup_card = section(
+        "data-backup-card",
+        p,
+        t(lang, "settings.data.backupTitle"),
+        None,
+        vec![backup_row, backup_actions],
+    );
 
     let export_field = common::field(&s.export_path, p, 34.0)
         .key("data-export-path")
         .dir(Direction::Ltr)
         .label(t(lang, "settings.data.exportPlaceholder"))
         .placeholder(t(lang, "settings.data.exportPlaceholder"), p.ink_muted)
-        .on_edit(|s: &mut State| &mut s.export_path);
+        .on_edit(|s: &mut State| &mut s.export_path)
+        .w_full();
     let from_field = common::field(&s.export_from, p, 34.0)
         .key("data-export-from")
         .dir(Direction::Ltr)
         .label(t(lang, "settings.data.fromPlaceholder"))
         .placeholder(t(lang, "settings.data.fromPlaceholder"), p.ink_muted)
-        .on_edit(|s: &mut State| &mut s.export_from);
+        .on_edit(|s: &mut State| &mut s.export_from)
+        .w_full();
     let to_field = common::field(&s.export_to, p, 34.0)
         .key("data-export-to")
         .dir(Direction::Ltr)
         .label(t(lang, "settings.data.toPlaceholder"))
         .placeholder(t(lang, "settings.data.toPlaceholder"), p.ink_muted)
-        .on_edit(|s: &mut State| &mut s.export_to);
+        .on_edit(|s: &mut State| &mut s.export_to)
+        .w_full();
     let export_row = row()
         .key("data-export-row")
         .w_full()
@@ -1557,22 +1962,6 @@ fn data_section(s: &State, p: Palette, lang: Lang) -> El {
             p,
             true,
             None,
-        ))
-        .child(data_field(
-            "data-export-from",
-            t(lang, "settings.data.fromLabel"),
-            from_field,
-            p,
-            false,
-            Some(144.0),
-        ))
-        .child(data_field(
-            "data-export-to",
-            t(lang, "settings.data.toLabel"),
-            to_field,
-            p,
-            false,
-            Some(144.0),
         ))
         .child(
             common::text_button("data-export-browse", &t(lang, "settings.data.browse"), p, false)
@@ -1591,18 +1980,48 @@ fn data_section(s: &State, p: Palette, lang: Lang) -> El {
                         }
                     });
                 }),
-        )
+        );
+    let export_dates = row()
+        .key("data-export-dates")
+        .w_full()
+        .flex_wrap()
+        .items_end()
+        .gap(8.0)
+        .child(data_field(
+            "data-export-from",
+            t(lang, "settings.data.fromLabel"),
+            from_field,
+            p,
+            false,
+            Some(180.0),
+        ))
+        .child(data_field(
+            "data-export-to",
+            t(lang, "settings.data.toLabel"),
+            to_field,
+            p,
+            false,
+            Some(180.0),
+        ));
+    let export_actions = row()
+        .key("data-export-actions")
+        .w_full()
+        .justify_end()
         .child(
             common::text_button("data-export", &t(lang, "settings.data.export"), p, false)
                 .on_press(|s: &mut State| s.export_csv()),
         );
-    children.push(export_row);
-    children.push(
-        text(t(lang, "settings.data.exportHint"))
-            .key("data-export-hint")
-            .font(common::style(12.0, 500.0))
-            .color(p.ink_muted)
-            .wrap(),
+    let export_hint = text(t(lang, "settings.data.exportHint"))
+        .key("data-export-hint")
+        .font(common::style(12.0, 500.0))
+        .color(p.ink_muted)
+        .wrap();
+    let export_card = section(
+        "data-export-card",
+        p,
+        t(lang, "settings.data.exportTitle"),
+        None,
+        vec![export_row, export_dates, export_actions, export_hint],
     );
 
     let json_field = common::field(&s.json_path, p, 34.0)
@@ -1610,7 +2029,8 @@ fn data_section(s: &State, p: Palette, lang: Lang) -> El {
         .dir(Direction::Ltr)
         .label(t(lang, "settings.data.jsonPlaceholder"))
         .placeholder(t(lang, "settings.data.jsonPlaceholder"), p.ink_muted)
-        .on_edit(|s: &mut State| &mut s.json_path);
+        .on_edit(|s: &mut State| &mut s.json_path)
+        .w_full();
     let json_row = row()
         .key("data-json-row")
         .w_full()
@@ -1642,7 +2062,13 @@ fn data_section(s: &State, p: Palette, lang: Lang) -> El {
                         }
                     });
                 }),
-        )
+        );
+    let json_actions = row()
+        .key("data-json-actions")
+        .w_full()
+        .justify_end()
+        .center_y()
+        .gap(8.0)
         .child(
             common::text_button("data-json-export", &t(lang, "settings.data.exportJson"), p, false)
                 .on_press(|s: &mut State| s.export_json()),
@@ -1651,13 +2077,17 @@ fn data_section(s: &State, p: Palette, lang: Lang) -> El {
             common::text_button("data-json-import", &t(lang, "settings.data.importJson"), p, false)
                 .on_press(|s: &mut State| s.import_json()),
         );
-    children.push(json_row);
-    children.push(
-        text(t(lang, "settings.data.jsonHint"))
-            .key("data-json-hint")
-            .font(common::style(12.0, 500.0))
-            .color(p.ink_muted)
-            .wrap(),
+    let json_hint = text(t(lang, "settings.data.jsonHint"))
+        .key("data-json-hint")
+        .font(common::style(12.0, 500.0))
+        .color(p.ink_muted)
+        .wrap();
+    let json_card = section(
+        "data-json-card",
+        p,
+        t(lang, "settings.data.jsonTitle"),
+        None,
+        vec![json_row, json_actions, json_hint],
     );
 
     let restore_field = common::field(&s.restore_path, p, 34.0)
@@ -1665,7 +2095,8 @@ fn data_section(s: &State, p: Palette, lang: Lang) -> El {
         .dir(Direction::Ltr)
         .label(t(lang, "settings.data.restorePlaceholder"))
         .placeholder(t(lang, "settings.data.restorePlaceholder"), p.ink_muted)
-        .on_edit(|s: &mut State| &mut s.restore_path);
+        .on_edit(|s: &mut State| &mut s.restore_path)
+        .w_full();
     let mut restore_row = row()
         .key("data-restore-row")
         .w_full()
@@ -1680,8 +2111,13 @@ fn data_section(s: &State, p: Palette, lang: Lang) -> El {
             true,
             None,
         ));
+    let mut restore_actions = row()
+        .key("data-restore-actions")
+        .w_full()
+        .justify_end()
+        .gap(8.0);
     if s.restore_confirming {
-        restore_row = restore_row
+        restore_actions = restore_actions
             .child(
                 common::text_button(
                     "data-restore-confirm",
@@ -1696,52 +2132,62 @@ fn data_section(s: &State, p: Palette, lang: Lang) -> El {
                     .on_press(|s: &mut State| s.cancel_restore()),
             );
     } else {
-        restore_row = restore_row
-            .child(
-                common::text_button("data-restore-browse", &t(lang, "settings.data.browse"), p, false)
-                    .on_press(move |s: &mut State, tx: &mut Tx| {
-                        let options = dialog_options(
-                            t(lang, "settings.data.restorePathLabel"),
-                            &s.restore_path.text,
-                            "rasid-backup.db",
-                            "Database",
-                            "db",
-                        );
-                        tx.open_file(options, |s: &mut State, result, tx| {
-                            if let Ok(Some(path)) = result {
-                                s.restore_path.replace_text(path.to_string_lossy().into_owned());
-                                tx.instant();
-                            }
-                        });
-                    }),
-            )
-            .child(
-                common::text_button("data-restore", &t(lang, "settings.data.restore"), p, true)
-                    .on_press(|s: &mut State| s.prepare_restore()),
-            );
-    }
-    children.push(restore_row);
-    if s.restore_confirming {
-        children.push(
-            text(t(lang, "settings.data.restoreConfirm"))
-                .key("data-restore-warning")
-                .font(common::style(12.5, 700.0))
-                .color(p.danger)
-                .wrap(),
+        restore_row = restore_row.child(
+            common::text_button("data-restore-browse", &t(lang, "settings.data.browse"), p, false)
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    let options = dialog_options(
+                        t(lang, "settings.data.restorePathLabel"),
+                        &s.restore_path.text,
+                        "rasid-backup.db",
+                        "Database",
+                        "db",
+                    );
+                    tx.open_file(options, |s: &mut State, result, tx| {
+                        if let Ok(Some(path)) = result {
+                            s.restore_path.replace_text(path.to_string_lossy().into_owned());
+                            tx.instant();
+                        }
+                    });
+                }),
+        );
+        restore_actions = restore_actions.child(
+            common::text_button("data-restore", &t(lang, "settings.data.restore"), p, true)
+                .on_press(|s: &mut State| s.prepare_restore()),
         );
     }
+    let mut restore_children = vec![restore_row, restore_actions];
+    if s.restore_confirming {
+        restore_children.push(
+            row()
+                .key("data-restore-warning-box")
+                .w_full()
+                .padding(10.0)
+                .radius(10.0)
+                .fill(p.danger_soft)
+                .border(1.0, p.danger.alpha(0.4))
+                .child(
+                    text(t(lang, "settings.data.restoreConfirm"))
+                        .key("data-restore-warning")
+                        .font(common::style(12.5, 600.0))
+                        .color(p.danger)
+                        .wrap(),
+                ),
+        );
+    }
+    let restore_card = section(
+        "data-restore-card",
+        p,
+        t(lang, "settings.data.restoreTitle"),
+        None,
+        restore_children,
+    );
 
     let mut retention_row = row()
         .key("data-retention-row")
         .w_full()
         .flex_wrap()
         .center_y()
-        .gap(8.0)
-        .child(
-            text(t(lang, "settings.data.retention"))
-                .font(common::style(13.0, 700.0))
-                .color(p.ink_muted),
-        );
+        .gap(8.0);
     for months in [3i64, 6, 12, 0] {
         let label = if months == 0 {
             t(lang, "settings.data.retention.forever")
@@ -1758,26 +2204,46 @@ fn data_section(s: &State, p: Palette, lang: Lang) -> El {
             .on_press(move |s: &mut State| s.set_retention(months)),
         );
     }
-    retention_row = retention_row.child(destructive_button(
-        "retention-prune".to_string(),
-        &t(lang, "settings.data.prune"),
+    let retention_actions = row()
+        .key("data-retention-actions")
+        .w_full()
+        .justify_end()
+        .child(destructive_button(
+            "retention-prune".to_string(),
+            &t(lang, "settings.data.prune"),
+            p,
+            lang,
+            s.pending_confirm.as_deref() == Some("retention-prune"),
+            |s: &mut State| s.prune_logs(),
+        ));
+    let retention_card = section(
+        "data-retention-card",
         p,
-        lang,
-        s.pending_confirm.as_deref() == Some("retention-prune"),
-        |s: &mut State| s.prune_logs(),
-    ));
-    children.push(retention_row);
+        t(lang, "settings.data.retentionTitle"),
+        None,
+        vec![retention_row, retention_actions],
+    );
 
+    let mut content = vec![backup_card, export_card, json_card, restore_card, retention_card];
     if let Some(detail) = &s.snapshot.maintenance_error {
-        children.push(
-            text(tf(lang, "settings.data.error", &[("detail", detail)]))
-                .key("data-maintenance-error")
-                .font(common::style(12.5, 700.0))
-                .color(p.danger)
-                .wrap(),
+        content.push(
+            row()
+                .key("data-maintenance-error-box")
+                .w_full()
+                .padding(12.0)
+                .radius(12.0)
+                .fill(p.danger_soft)
+                .border(1.0, p.danger.alpha(0.4))
+                .child(
+                    text(tf(lang, "settings.data.error", &[("detail", detail)]))
+                        .key("data-maintenance-error")
+                        .font(common::style(12.5, 700.0))
+                        .color(p.danger)
+                        .wrap(),
+                ),
         );
     }
-    section("settings-data", p, t(lang, "settings.section.data"), children)
+    col().key("settings-data").w_full().gap(14.0).children(content)
 }
 
 pub fn page(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
@@ -1793,39 +2259,102 @@ pub fn page(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
             ("dark", t(lang, "settings.theme.dark")),
             ("contrast", t(lang, "settings.theme.contrast")),
         ];
-        let language_col = col()
-            .key("settings-lang-col")
-            .gap(6.0)
-            .child(
-                text(t(lang, "settings.language.label"))
-                    .font(common::style(13.0, 700.0))
-                    .color(p.ink_muted),
-            )
-            .child(segmented("lang", &lang_options, &s.lang_setting, p));
-        let theme_col = col()
-            .key("settings-theme-col")
-            .gap(6.0)
-            .child(
-                text(t(lang, "settings.section.theme"))
-                    .font(common::style(13.0, 700.0))
-                    .color(p.ink_muted),
-            )
-            .child(segmented("theme", &theme_options, &s.theme_setting, p));
+        let appearance_card = section(
+            "settings-appearance",
+            p,
+            t(lang, "settings.section.appearance"),
+            None,
+            vec![
+                setting_row(
+                    "settings-lang-col",
+                    t(lang, "settings.language.label"),
+                    None,
+                    segmented("lang", &lang_options, &s.lang_setting, p),
+                    p,
+                ),
+                divider(p),
+                setting_row(
+                    "settings-theme-col",
+                    t(lang, "settings.theme.title"),
+                    None,
+                    segmented("theme", &theme_options, &s.theme_setting, p),
+                    p,
+                ),
+            ],
+        );
+
         let summary_options = [
             ("off", t(lang, "settings.summary.off")),
             ("daily", t(lang, "settings.summary.daily")),
             ("weekly", t(lang, "settings.summary.weekly")),
         ];
-        let summary_col = col()
-            .key("settings-summary-col")
-            .gap(6.0)
-            .child(
-                text(t(lang, "settings.summary.label"))
-                    .font(common::style(13.0, 700.0))
-                    .color(p.ink_muted),
-            )
-            .child(segmented("summary", &summary_options, &s.snapshot.summary_frequency, p));
-        let startup_col = s.snapshot.login_item_supported.then(|| {
+
+        let mut focus_group = row()
+            .key("focus-duration-group")
+            .gap(2.0)
+            .padding(3.0)
+            .radius(999.0)
+            .fill(p.surface_soft.alpha(0.75))
+            .border(1.0, p.border)
+            .center_y();
+        for minutes in [25i64, 45, 60] {
+            let label = t_count(lang, "focus.minutes", minutes);
+            focus_group = focus_group.child(
+                common::pill(
+                    format!("focus-minutes-{minutes}"),
+                    &label,
+                    s.snapshot.focus_minutes == minutes,
+                    p,
+                )
+                .on_press(move |s: &mut State| s.set_focus_minutes(minutes)),
+            );
+        }
+        let mut idle_group = row()
+            .key("idle-duration-group")
+            .gap(2.0)
+            .padding(3.0)
+            .radius(999.0)
+            .fill(p.surface_soft.alpha(0.75))
+            .border(1.0, p.border)
+            .center_y();
+        for seconds in [300i64, 600, 900] {
+            let label = t_count(lang, "settings.idle.minutes", seconds / 60);
+            idle_group = idle_group.child(
+                common::pill(
+                    format!("idle-{seconds}"),
+                    &label,
+                    s.snapshot.idle_threshold_seconds == seconds,
+                    p,
+                )
+                .on_press(move |s: &mut State| s.set_idle_threshold(seconds)),
+            );
+        }
+        let mut behavior_rows = vec![
+            setting_row(
+                "settings-focus-col",
+                t(lang, "focus.duration"),
+                None,
+                focus_group,
+                p,
+            ),
+            divider(p),
+            setting_row(
+                "settings-idle-col",
+                t(lang, "settings.idle.label"),
+                None,
+                idle_group,
+                p,
+            ),
+            divider(p),
+            setting_row(
+                "settings-summary-col",
+                t(lang, "settings.summary.label"),
+                None,
+                segmented("summary", &summary_options, &s.snapshot.summary_frequency, p),
+                p,
+            ),
+        ];
+        if s.snapshot.login_item_supported {
             let on = s.snapshot.login_item_enabled;
             let toggle = el()
                 .key("settings-startup")
@@ -1848,109 +2377,42 @@ pub fn page(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
                         .fill(if on { p.accent_ink } else { p.ink_muted })
                         .shadow(1.0, 2.0, p.shadow),
                 );
-            col()
-                .key("settings-startup-col")
-                .gap(6.0)
-                .child(
-                    text(t(lang, "settings.startup.label"))
-                        .font(common::style(13.0, 700.0))
-                        .color(p.ink_muted),
-                )
-                .child(
-                    row()
-                        .items_center()
-                        .gap(10.0)
-                        .child(toggle)
-                        .child(
-                            text(t(lang, "settings.startup.hint"))
-                                .font(common::style(12.5, 500.0))
-                                .color(p.ink_muted)
-                                .max_w(230.0)
-                                .wrap(),
-                        ),
-                )
-        });
-        let mut focus_group = row()
-            .key("focus-duration-group")
-            .gap(2.0)
-            .padding(4.0)
-            .radius(999.0)
-            .fill(p.surface_soft)
-            .center_y();
-        for minutes in [25i64, 45, 60] {
-            let label = t_count(lang, "focus.minutes", minutes);
-            focus_group = focus_group.child(
-                common::pill(
-                    format!("focus-minutes-{minutes}"),
-                    &label,
-                    s.snapshot.focus_minutes == minutes,
-                    p,
-                )
-                .on_press(move |s: &mut State| s.set_focus_minutes(minutes)),
-            );
+            behavior_rows.push(divider(p));
+            behavior_rows.push(setting_row(
+                "settings-startup-col",
+                t(lang, "settings.startup.label"),
+                Some(t(lang, "settings.startup.hint")),
+                toggle,
+                p,
+            ));
         }
-        let focus_col = col()
-            .key("settings-focus-col")
-            .gap(6.0)
-            .child(
-                text(t(lang, "focus.duration"))
-                    .font(common::style(13.0, 700.0))
-                    .color(p.ink_muted),
+        behavior_rows.push(divider(p));
+        behavior_rows.push(setting_row(
+            "settings-limit-reset-row",
+            t(lang, "settings.limits.resetLabel"),
+            None,
+            common::text_button(
+                "reset-limit-snoozes",
+                &t(lang, "settings.limits.resetSnoozes"),
+                p,
+                false,
             )
-            .child(focus_group);
-        let mut idle_group = row()
-            .key("idle-duration-group")
-            .gap(2.0)
-            .padding(4.0)
-            .radius(999.0)
-            .fill(p.surface_soft)
-            .center_y();
-        for seconds in [300i64, 600, 900] {
-            let label = t_count(lang, "settings.idle.minutes", seconds / 60);
-            idle_group = idle_group.child(
-                common::pill(
-                    format!("idle-{seconds}"),
-                    &label,
-                    s.snapshot.idle_threshold_seconds == seconds,
-                    p,
-                )
-                .on_press(move |s: &mut State| s.set_idle_threshold(seconds)),
-            );
-        }
-        let idle_col = col()
-            .key("settings-idle-col")
-            .gap(6.0)
-            .child(
-                text(t(lang, "settings.idle.label"))
-                    .font(common::style(13.0, 700.0))
-                    .color(p.ink_muted),
-            )
-            .child(idle_group);
-        let mut general_row = row()
-            .key("settings-general-row")
-            .w_full()
-            .flex_wrap()
-            .gap(36.0)
-            .items_start()
-            .child(language_col)
-            .child(theme_col)
-            .child(summary_col)
-            .child(focus_col)
-            .child(idle_col);
-        if let Some(startup_col) = startup_col {
-            general_row = general_row.child(startup_col);
-        }
-        let mut shortcut_row = row()
+            .on_press(|s: &mut State| s.reset_limit_snoozes()),
+            p,
+        ));
+        let behavior_card = section(
+            "settings-behavior",
+            p,
+            t(lang, "settings.section.behavior"),
+            None,
+            behavior_rows,
+        );
+
+        let mut shortcuts = col()
             .key("settings-shortcuts")
             .w_full()
-            .flex_wrap()
-            .gap(14.0)
-            .items_center()
-            .child(
-                text(t(lang, "settings.shortcuts.title"))
-                    .font(common::style(13.0, 700.0))
-                    .color(p.ink_muted),
-            );
+            .grid_columns(&[GridTrack::fr(1.0), GridTrack::fr(1.0)])
+            .gap(10.0);
         for (key, keys, label_key) in [
             ("shortcut-overview", "Ctrl+1", "shortcuts.overview"),
             ("shortcut-insights", "Ctrl+2", "shortcuts.insights"),
@@ -1960,54 +2422,48 @@ pub fn page(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
             ("shortcut-focus", "F", "shortcuts.focus"),
             ("shortcut-close", "Esc", "shortcuts.close"),
         ] {
-            shortcut_row = shortcut_row.child(
+            shortcuts = shortcuts.child(
                 row()
                     .key(key)
-                    .gap(6.0)
+                    .w_full()
                     .center_y()
+                    .gap(8.0)
                     .child(common::keycap(keys, p))
                     .child(
                         text(t(lang, label_key))
-                            .font(common::style(12.0, 600.0))
-                            .color(p.ink_muted),
+                            .font(common::style(12.5, 600.0))
+                            .color(p.ink_muted)
+                            .truncate(),
                     ),
             );
         }
-        let reset_row = row()
-            .key("settings-limit-reset-row")
-            .w_full()
-            .center_y()
-            .gap(10.0)
-            .child(
-                text(t(lang, "settings.limits.resetLabel"))
-                    .font(common::style(13.0, 700.0))
-                    .color(p.ink_muted),
-            )
-            .child(
-                common::text_button(
-                    "reset-limit-snoozes",
-                    &t(lang, "settings.limits.resetSnoozes"),
-                    p,
-                    false,
-                )
-                .on_press(|s: &mut State| s.reset_limit_snoozes()),
-            );
-        section(
-            "settings-general",
+        let shortcuts_card = section(
+            "settings-shortcuts-card",
             p,
-            t(lang, "settings.section.general"),
-            vec![general_row, reset_row, shortcut_row],
-        )
+            t(lang, "settings.shortcuts.title"),
+            None,
+            vec![shortcuts],
+        );
+
+        col()
+            .key("settings-general")
+            .w_full()
+            .gap(14.0)
+            .child(appearance_card)
+            .child(behavior_card)
+            .child(shortcuts_card)
     };
 
-    let mut tabs = row()
-        .key("settings-tabs")
-        .w_full()
-        .max_w(1060.0)
-        .self_center()
-        .flex_wrap()
-        .gap(6.0)
-        .center_y();
+    let mut nav = col()
+        .key("settings-nav")
+        .w(200.0)
+        .shrink()
+        .fill(p.surface)
+        .border(1.0, p.border)
+        .radius(16.0)
+        .padding(8.0)
+        .gap(4.0)
+        .shadow(1.0, 2.0, p.shadow);
     for (tab, id) in [
         (SettingsTab::General, "general"),
         (SettingsTab::Data, "data"),
@@ -2015,17 +2471,54 @@ pub fn page(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
         (SettingsTab::Categories, "categories"),
         (SettingsTab::Lists, "lists"),
     ] {
-        tabs = tabs.child(
-            common::pill(
-                format!("settings-tab-{id}"),
-                &t(lang, &format!("settings.section.{id}")),
-                s.settings_tab == tab,
-                p,
-            )
-            .on_press(move |s: &mut State| {
-                s.settings_tab = tab;
-                s.pending_confirm = None;
-            }),
+        let active = s.settings_tab == tab;
+        let label = t(lang, &format!("settings.nav.{id}"));
+        nav = nav.child(
+            el()
+                .key(format!("settings-tab-{id}"))
+                .role("button")
+                .label(label.clone())
+                .focusable(true)
+                .press_on_return()
+                .cursor(Cursor::Pointer)
+                .w_full()
+                .px(10.0)
+                .py(10.0)
+                .radius(10.0)
+                .fill(if active {
+                    p.accent.alpha(0.14)
+                } else {
+                    Color::TRANSPARENT
+                })
+                .hover_fill(if active {
+                    p.accent.alpha(0.18)
+                } else {
+                    p.surface_soft
+                })
+                .press_fill(p.border)
+                .on_press(move |s: &mut State| {
+                    s.settings_tab = tab;
+                    s.pending_confirm = None;
+                })
+                .child(
+                    row()
+                        .w_full()
+                        .center_y()
+                        .gap(8.0)
+                        .child(
+                            el()
+                                .size(6.0, 6.0)
+                                .radius(3.0)
+                                .fill(if active { p.accent } else { Color::TRANSPARENT }),
+                        )
+                        .child(
+                            text(label)
+                                .font(common::style(13.0, if active { 800.0 } else { 700.0 }))
+                                .color(if active { p.accent } else { p.ink_muted })
+                                .grow(1.0)
+                                .truncate(),
+                        ),
+                ),
         );
     }
 
@@ -2039,21 +2532,22 @@ pub fn page(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
     let body = col()
         .key("settings-body")
         .w_full()
-        .max_w(1060.0)
+        .grow(1.0)
+        .min_w(0.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .gap(14.0)
+        .padding(2.0)
+        .child(active);
+
+    row()
+        .key("settings-layout")
+        .w_full()
+        .max_w(1120.0)
         .self_center()
         .grow(1.0)
         .min_h(0.0)
-        .scroll(ScrollSpec { stick_bottom: false })
         .gap(16.0)
-        .padding(4.0)
-        .child(active);
-
-    col()
-        .key("settings-page")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .gap(10.0)
-        .child(tabs)
+        .child(nav)
         .child(body)
 }
