@@ -36,6 +36,9 @@ jobs:
           else
             echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
           fi
+      - name: Verify tag matches Cargo version
+        shell: bash
+        run: bash scripts/check-release-version.sh "${{ steps.tag.outputs.tag }}"
       - name: Build
         run: cargo build --release -p rasid-rune -p rasid-daemon
       - name: Package Linux assets
@@ -86,6 +89,9 @@ jobs:
           else
             echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
           fi
+      - name: Verify tag matches Cargo version
+        shell: bash
+        run: bash scripts/check-release-version.sh "${{ steps.tag.outputs.tag }}"
       - name: Package Flatpak bundle
         shell: bash
         run: |
@@ -116,6 +122,9 @@ jobs:
           else
             echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
           fi
+      - name: Verify tag matches Cargo version
+        shell: bash
+        run: bash scripts/check-release-version.sh "${{ steps.tag.outputs.tag }}"
       - name: Build
         run: cargo build --release -p rasid-rune
       - name: Package Windows asset
@@ -150,6 +159,9 @@ jobs:
           else
             echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
           fi
+      - name: Verify tag matches Cargo version
+        shell: bash
+        run: bash scripts/check-release-version.sh "${{ steps.tag.outputs.tag }}"
       - name: Install rune-cli
         run: cargo install --git https://github.com/anomalyco/rune --rev fe9b5cfd5409a32d66958d3ecad4645197ae2c75 rune-cli
       - name: Bundle macOS app
