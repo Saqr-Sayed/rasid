@@ -2,13 +2,16 @@
 //! shortcut: updates are checked against GitHub's latest stable release and rely on HTTPS without signature verification; upgrade to signed manifests if releases become sensitive.
 
 use serde_json::Value;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
+#[cfg(target_os = "linux")]
+mod linux;
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const RELEASE_API_URL: &str =
-    "https://api.github.com/repos/Saqr-Sayed/rasid/releases/latest";
+pub const RELEASE_API_URL: &str = "https://api.github.com/repos/Saqr-Sayed/rasid/releases/latest";
 
-const RELEASE_DOWNLOAD_PREFIX: &str =
-    "https://github.com/Saqr-Sayed/rasid/releases/download/";
+const RELEASE_DOWNLOAD_PREFIX: &str = "https://github.com/Saqr-Sayed/rasid/releases/download/";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PackageKind {
@@ -112,8 +115,8 @@ pub fn current_package_kind() -> PackageKind {
 
 #[cfg(target_os = "linux")]
 pub fn current_package_kind() -> PackageKind {
-    let flatpak = std::env::var_os("FLATPAK_ID").is_some()
-        || std::path::Path::new("/.flatpak-info").exists();
+    let flatpak =
+        std::env::var_os("FLATPAK_ID").is_some() || std::path::Path::new("/.flatpak-info").exists();
     let appimage = std::env::var_os("APPIMAGE").is_some();
     detect_linux_kind(flatpak, appimage)
 }
@@ -123,7 +126,6 @@ pub fn current_package_kind() -> PackageKind {
     PackageKind::LinuxTar
 }
 
-#[allow(dead_code)]
 pub(crate) fn current_arch() -> &'static str {
     std::env::consts::ARCH
 }
@@ -165,6 +167,190 @@ fn detect_linux_kind(flatpak: bool, appimage: bool) -> PackageKind {
     } else {
         PackageKind::LinuxTar
     }
+}
+
+pub fn validate_update_info(info: &UpdateInfo) -> Result<(), String> {
+    if !valid_tag(&info.version) {
+        return Err(format!("invalid update tag: {}", info.version));
+    }
+    let expected = expected_asset(info.kind, &info.version, current_arch());
+    if info.asset_name != expected {
+        return Err(format!("unexpected update asset: {}", info.asset_name));
+    }
+    let expected_url = format!(
+        "{RELEASE_DOWNLOAD_PREFIX}{}/{}",
+        info.version, info.asset_name
+    );
+    if info.download_url != expected_url {
+        return Err(format!("untrusted update URL: {}", info.download_url));
+    }
+    Ok(())
+}
+
+pub fn install_update(info: &UpdateInfo) -> Result<InstallOutcome, String> {
+    #[cfg(target_os = "linux")]
+    {
+        match info.kind {
+            PackageKind::LinuxTar => linux::install_tar(info),
+            PackageKind::AppImage => linux::install_appimage(info),
+            PackageKind::Flatpak => linux::install_flatpak(info),
+            _ => Err("update package type is not supported on this platform".into()),
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = info;
+        Err("update installation is not supported on this platform yet".into())
+    }
+}
+
+pub(super) fn run_checked(program: &str, args: &[String]) -> Result<String, String> {
+    let output = Command::new(program)
+        .args(args)
+        .output()
+        .map_err(|e| format!("failed to run {program}: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let detail = stderr.trim();
+        return Err(if detail.is_empty() {
+            format!("{program} exited with {}", output.status)
+        } else {
+            format!("{program} failed: {detail}")
+        });
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+pub(super) fn update_work_dir(info: &UpdateInfo) -> Result<PathBuf, String> {
+    validate_update_info(info)?;
+    let base = dirs::cache_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("rasid")
+        .join("updates");
+    let dir = base.join(&info.version);
+    if dir.exists() {
+        fs::remove_dir_all(&dir)
+            .map_err(|e| format!("failed to clear update cache {}: {e}", dir.display()))?;
+    }
+    fs::create_dir_all(&dir)
+        .map_err(|e| format!("failed to create update cache {}: {e}", dir.display()))?;
+    Ok(dir)
+}
+
+pub(super) fn download_asset(info: &UpdateInfo, dir: &Path) -> Result<PathBuf, String> {
+    validate_update_info(info)?;
+    fs::create_dir_all(dir)
+        .map_err(|e| format!("failed to create update directory {}: {e}", dir.display()))?;
+    let target = dir.join(&info.asset_name);
+    let target_str = target
+        .to_str()
+        .ok_or("update destination path is not valid UTF-8")?;
+    let args = vec![
+        "-fsSL".into(),
+        "--retry".into(),
+        "2".into(),
+        "--connect-timeout".into(),
+        "15".into(),
+        "--max-time".into(),
+        "600".into(),
+        "-o".into(),
+        target_str.into(),
+        info.download_url.clone(),
+    ];
+    run_checked("curl", &args)?;
+    let meta = fs::metadata(&target)
+        .map_err(|e| format!("failed to read downloaded update {}: {e}", target.display()))?;
+    if !meta.is_file() || meta.len() == 0 {
+        return Err(format!("downloaded update is empty: {}", target.display()));
+    }
+    Ok(target)
+}
+
+fn backup_path(target: &Path) -> Result<PathBuf, String> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| format!("update target has no parent: {}", target.display()))?;
+    let name = target
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| format!("update target has invalid name: {}", target.display()))?;
+    Ok(parent.join(format!(".{name}.rasid-old.{}", std::process::id())))
+}
+
+pub(super) fn replace_file_with_backup(staged: &Path, target: &Path) -> Result<(), String> {
+    let backup = backup_path(target)?;
+    let _ = fs::remove_file(&backup);
+    let had_existing = target.exists();
+    if had_existing {
+        fs::rename(target, &backup).map_err(|e| {
+            format!(
+                "failed to back up {} to {}: {e}",
+                target.display(),
+                backup.display()
+            )
+        })?;
+    }
+    if let Err(e) = fs::rename(staged, target) {
+        if had_existing {
+            let _ = fs::rename(&backup, target);
+        }
+        return Err(format!(
+            "failed to replace {} with {}: {e}",
+            target.display(),
+            staged.display()
+        ));
+    }
+    if had_existing {
+        let _ = fs::remove_file(&backup);
+    }
+    Ok(())
+}
+
+pub(super) fn swap_staged_files(pairs: &[(PathBuf, PathBuf)]) -> Result<(), String> {
+    let mut swapped: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+    for (staged, target) in pairs {
+        let backup = backup_path(target)?;
+        let _ = fs::remove_file(&backup);
+        let had_existing = target.exists();
+        if had_existing {
+            if let Err(e) = fs::rename(target, &backup) {
+                for (done_target, done_backup) in swapped.iter().rev() {
+                    let _ = fs::remove_file(done_target);
+                    if let Some(done_backup) = done_backup {
+                        let _ = fs::rename(done_backup, done_target);
+                    }
+                }
+                return Err(format!(
+                    "failed to back up {} to {}: {e}",
+                    target.display(),
+                    backup.display()
+                ));
+            }
+        }
+        if let Err(e) = fs::rename(staged, target) {
+            if had_existing {
+                let _ = fs::rename(&backup, target);
+            }
+            for (done_target, done_backup) in swapped.iter().rev() {
+                let _ = fs::remove_file(done_target);
+                if let Some(done_backup) = done_backup {
+                    let _ = fs::rename(done_backup, done_target);
+                }
+            }
+            return Err(format!(
+                "failed to replace {} with {}: {e}",
+                target.display(),
+                staged.display()
+            ));
+        }
+        swapped.push((target.clone(), had_existing.then_some(backup)));
+    }
+    for (_, backup) in swapped {
+        if let Some(backup) = backup {
+            let _ = fs::remove_file(backup);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -271,13 +457,15 @@ mod tests {
                 .is_err()
         );
 
-        let wrong_asset_url =
-            "https://github.com/Saqr-Sayed/rasid/releases/download/v3/other.exe";
+        let wrong_asset_url = "https://github.com/Saqr-Sayed/rasid/releases/download/v3/other.exe";
         let wrong_asset_json = release_json(tag, asset, wrong_asset_url);
-        assert!(
-            release_info_from_json(&wrong_asset_json, "2.0.0", PackageKind::LinuxTar, "x86_64")
-                .is_err()
-        );
+        assert!(release_info_from_json(
+            &wrong_asset_json,
+            "2.0.0",
+            PackageKind::LinuxTar,
+            "x86_64"
+        )
+        .is_err());
 
         let traversal = release_json(
             "v3/evil",
@@ -307,5 +495,122 @@ mod tests {
         assert_eq!(detect_linux_kind(true, true), PackageKind::Flatpak);
         assert_eq!(detect_linux_kind(false, true), PackageKind::AppImage);
         assert_eq!(detect_linux_kind(false, false), PackageKind::LinuxTar);
+    }
+
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let id = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "rasid-updater-test-{}-{name}-{id}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn tar_info(version: &str) -> UpdateInfo {
+        let asset = format!("rasid-{version}-linux-x86_64.tar.gz");
+        UpdateInfo {
+            version: version.into(),
+            asset_name: asset.clone(),
+            download_url: format!(
+                "https://github.com/Saqr-Sayed/rasid/releases/download/{version}/{asset}"
+            ),
+            kind: PackageKind::LinuxTar,
+        }
+    }
+
+    fn no_backup_files(dir: &std::path::Path) -> bool {
+        fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .all(|name| !name.contains("rasid-old"))
+    }
+
+    #[test]
+    fn validate_update_info_rejects_wrong_url_and_asset() {
+        assert!(validate_update_info(&tar_info("v3")).is_ok());
+
+        let http = UpdateInfo {
+            download_url: tar_info("v3").download_url.replace("https://", "http://"),
+            ..tar_info("v3")
+        };
+        assert!(validate_update_info(&http).is_err());
+
+        let wrong_asset = UpdateInfo {
+            asset_name: "rasid-v3-linux-x86_64.zip".into(),
+            ..tar_info("v3")
+        };
+        assert!(validate_update_info(&wrong_asset).is_err());
+
+        let wrong_tag = tar_info("v3/../evil");
+        assert!(validate_update_info(&wrong_tag).is_err());
+    }
+
+    #[test]
+    fn swap_staged_files_restores_previous_targets() {
+        let dir = temp_dir("swap-rollback");
+        let target = dir.join("rune");
+        let staged = dir.join("staged-rune");
+        fs::write(&target, "old").unwrap();
+        fs::write(&staged, "new").unwrap();
+        let blocker = dir.join("blocker");
+        fs::write(&blocker, "not a directory").unwrap();
+        let staged_daemon = dir.join("staged-daemon");
+        fs::write(&staged_daemon, "new-daemon").unwrap();
+        let failed_target = blocker.join("daemon");
+        let pairs = vec![
+            (staged.clone(), target.clone()),
+            (staged_daemon, failed_target),
+        ];
+        assert!(swap_staged_files(&pairs).is_err());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "old");
+        assert!(no_backup_files(&dir));
+        let _ = fs::remove_dir_all(&dir);
+
+        let dir = temp_dir("swap-success");
+        let target_a = dir.join("rune");
+        let target_b = dir.join("daemon");
+        let staged_a = dir.join("staged-rune");
+        let staged_b = dir.join("staged-daemon");
+        fs::write(&target_a, "old-rune").unwrap();
+        fs::write(&target_b, "old-daemon").unwrap();
+        fs::write(&staged_a, "new-rune").unwrap();
+        fs::write(&staged_b, "new-daemon").unwrap();
+        swap_staged_files(&[(staged_a, target_a.clone()), (staged_b, target_b.clone())]).unwrap();
+        assert_eq!(fs::read_to_string(&target_a).unwrap(), "new-rune");
+        assert_eq!(fs::read_to_string(&target_b).unwrap(), "new-daemon");
+        assert!(no_backup_files(&dir));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn download_and_work_dir_reject_bad_asset() {
+        let info = tar_info("v999.2.2");
+        let dir = update_work_dir(&info).unwrap();
+        assert!(dir.ends_with("v999.2.2"));
+        let stale = dir.join("stale");
+        fs::write(&stale, "stale").unwrap();
+        let dir = update_work_dir(&info).unwrap();
+        assert!(!stale.exists());
+
+        let bad_url = UpdateInfo {
+            download_url: "http://127.0.0.1:9/update.tar.gz".into(),
+            ..info.clone()
+        };
+        assert!(download_asset(&bad_url, &dir).is_err());
+        let bad_asset = UpdateInfo {
+            asset_name: "other.tar.gz".into(),
+            ..info.clone()
+        };
+        assert!(download_asset(&bad_asset, &dir).is_err());
+        assert!(!dir.join(&bad_url.asset_name).exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 }
