@@ -336,6 +336,67 @@ pub fn check_for_update() -> Result<Option<UpdateInfo>, String> {
     )
 }
 
+fn error_marker_dir() -> PathBuf {
+    dirs::cache_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("rasid")
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(super) fn write_update_error_marker_at(dir: &Path, message: &str) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|e| {
+        format!(
+            "failed to create update marker directory {}: {e}",
+            dir.display()
+        )
+    })?;
+    fs::write(dir.join("update-error.txt"), message)
+        .map_err(|e| format!("failed to write update error marker: {e}"))
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(super) fn take_update_error_from(dir: &Path) -> Option<String> {
+    let path = dir.join("update-error.txt");
+    let message = fs::read_to_string(&path).ok()?;
+    let _ = fs::remove_file(&path);
+    let message = message.trim().to_string();
+    if message.is_empty() {
+        None
+    } else {
+        Some(message)
+    }
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn write_update_error_marker(message: &str) {
+    let _ = write_update_error_marker_at(&error_marker_dir(), message);
+}
+
+pub fn take_update_error() -> Option<String> {
+    take_update_error_from(&error_marker_dir())
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(super) fn ensure_parent_writable(target: &Path) -> Result<(), String> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| format!("update target has no parent: {}", target.display()))?;
+    if !parent.is_dir() {
+        return Err(format!("update directory is missing: {}", parent.display()));
+    }
+    let probe = parent.join(format!(".rasid-write-test.{}", std::process::id()));
+    match fs::write(&probe, b"") {
+        Ok(()) => {
+            let _ = fs::remove_file(&probe);
+            Ok(())
+        }
+        Err(e) => Err(format!(
+            "update directory is not writable {}: {e}",
+            parent.display()
+        )),
+    }
+}
+
 fn publish_update(handle: &rune::AppHandle<crate::State>, update: Option<UpdateInfo>) {
     handle.update_if(move |s, tx| {
         if s.updating || s.update == update {
@@ -877,5 +938,25 @@ mod tests {
         assert!(!current.join("old.txt").exists());
         assert!(no_backup_files(&root));
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn update_error_marker_is_read_and_cleared() {
+        let dir = temp_dir("marker");
+        write_update_error_marker_at(&dir, "copy failed").unwrap();
+        assert_eq!(take_update_error_from(&dir).as_deref(), Some("copy failed"));
+        assert_eq!(take_update_error_from(&dir), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ensure_parent_writable_accepts_directory_and_rejects_missing_parent() {
+        let dir = temp_dir("writable");
+        let target = dir.join("rasid-rune.exe");
+        assert!(ensure_parent_writable(&target).is_ok());
+        assert!(fs::read_dir(&dir).unwrap().next().is_none());
+        let missing = dir.join("missing").join("rasid-rune.exe");
+        assert!(ensure_parent_writable(&missing).is_err());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

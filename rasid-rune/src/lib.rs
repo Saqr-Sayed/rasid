@@ -896,6 +896,7 @@ pub fn app() -> App<State> {
         if let Some(theme) = theme {
             state.theme_setting = theme;
         }
+        state.update_error = updater::take_update_error();
         let tx = data::spawn_worker(handle.clone(), state.query_spec());
         state.worker_tx = Some(tx);
         let (update_tx, update_rx) = std::sync::mpsc::channel();

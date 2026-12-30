@@ -2,7 +2,10 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use super::{download_asset, update_work_dir, validate_update_info, InstallOutcome, UpdateInfo};
+use super::{
+    download_asset, ensure_parent_writable, update_work_dir, validate_update_info,
+    write_update_error_marker, InstallOutcome, UpdateInfo,
+};
 
 pub(super) fn install_exe(info: &UpdateInfo) -> Result<InstallOutcome, String> {
     validate_update_info(info)?;
@@ -10,6 +13,7 @@ pub(super) fn install_exe(info: &UpdateInfo) -> Result<InstallOutcome, String> {
     let new_exe = download_asset(info, &dir)?;
     let old_exe =
         std::env::current_exe().map_err(|e| format!("failed to locate current executable: {e}"))?;
+    ensure_parent_writable(&old_exe)?;
     let mut command = Command::new(&new_exe);
     command
         .arg("--apply-update")
@@ -30,25 +34,28 @@ pub(super) fn apply_update(old_exe: &Path, pid: u32) -> bool {
     wait_for_pid(pid);
     let current_exe = match std::env::current_exe() {
         Ok(path) => path,
-        Err(e) => {
-            eprintln!("rasid updater: failed to locate helper executable: {e}");
-            let _ = spawn_restarted(old_exe);
-            std::process::exit(1);
-        }
+        Err(e) => fail_update(old_exe, format!("failed to locate helper executable: {e}")),
     };
     if let Err(e) = fs::copy(&current_exe, old_exe) {
-        eprintln!(
-            "rasid updater: failed to replace {}: {e}",
-            old_exe.display()
+        fail_update(
+            old_exe,
+            format!("failed to replace {}: {e}", old_exe.display()),
         );
-        let _ = spawn_restarted(old_exe);
-        std::process::exit(1);
     }
     if let Err(e) = spawn_restarted(old_exe) {
-        eprintln!("rasid updater: failed to start {}: {e}", old_exe.display());
-        std::process::exit(1);
+        fail_update(
+            old_exe,
+            format!("failed to start {}: {e}", old_exe.display()),
+        );
     }
     true
+}
+
+fn fail_update(old_exe: &Path, message: String) -> ! {
+    eprintln!("rasid updater: {message}");
+    write_update_error_marker(&message);
+    let _ = spawn_restarted(old_exe);
+    std::process::exit(1);
 }
 
 fn wait_for_pid(pid: u32) {
