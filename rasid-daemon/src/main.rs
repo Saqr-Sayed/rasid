@@ -103,16 +103,15 @@ async fn main() {
     systemd::install();
 
     let db = Arc::new(Db::new());
-    db.backfill_sites();
     db.close_dangling(unix_now());
 
     let btime = boot_time();
     let last_boot = db.get_setting("last_boot").unwrap_or_default();
     if last_boot != btime.to_string() {
         if btime > 0 {
-            db.insert_system_event("boot", "", btime, Some(btime));
+            let _ = db.insert_system_event("boot", "", btime, Some(btime));
         }
-        db.insert_system_event("login", "", unix_now(), Some(unix_now()));
+        let _ = db.insert_system_event("login", "", unix_now(), Some(unix_now()));
         db.set_setting("last_boot", &btime.to_string());
     }
 
@@ -155,7 +154,7 @@ async fn main() {
             let now = unix_now();
             db.close_dangling(now);
             let kind = if shutdown.load(Ordering::Relaxed) { "power_off" } else { "logout" };
-            db.insert_system_event(kind, "", now, Some(now));
+            let _ = db.insert_system_event(kind, "", now, Some(now));
             println!("rasid daemon exiting ({kind})");
         }
         _ = std::future::pending::<()>() => {}

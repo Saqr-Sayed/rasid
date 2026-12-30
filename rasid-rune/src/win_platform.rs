@@ -32,8 +32,7 @@ static STARTED: Once = Once::new();
 pub fn start() {
     STARTED.call_once(|| {
         let db = Arc::new(Db::new());
-        db.backfill_sites();
-        db.close_dangling(unix_now());
+            db.close_dangling(unix_now());
         record_boot_login(&db);
         let _ = DB.set(db.clone());
         let sys = Arc::new(SysEvents::new());
@@ -124,7 +123,7 @@ pub fn on_quit(_: &mut State, _: &mut Tx) {
     let now = unix_now();
     let db = DB.get().cloned().unwrap_or_else(|| Arc::new(Db::new()));
     db.close_dangling(now);
-    db.insert_system_event(kind, "", now, Some(now));
+    let _ = db.insert_system_event(kind, "", now, Some(now));
 }
 
 /// Cached SMTC playback sessions: (source app AUMID, title).
@@ -247,8 +246,8 @@ fn record_boot_login(db: &Db) {
     match db.get_setting("last_boot") {
         Some(s) if s == boot_time.to_string() => {}
         _ => {
-            db.insert_system_event("boot", "", boot_time, Some(boot_time));
-            db.insert_system_event("login", "", unix_now(), Some(unix_now()));
+            let _ = db.insert_system_event("boot", "", boot_time, Some(boot_time));
+            let _ = db.insert_system_event("login", "", unix_now(), Some(unix_now()));
             db.set_setting("last_boot", &boot_time.to_string());
         }
     }

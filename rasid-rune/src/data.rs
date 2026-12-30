@@ -910,10 +910,18 @@ pub async fn fetch_snapshot(
     // year so the current day/month columns stay fresh without cloning 100k rows.
     if y_key == year_of(today_mid) {
         let tomorrow = today_mid + 86400;
-        cache.year.retain(|l| {
-            let Some(d) = l.duration else { return false };
-            let end = l.start_time.saturating_add(d.max(0));
-            l.start_time >= tomorrow || (l.start_time < today_mid && end <= today_mid)
+        cache.year.retain_mut(|l| {
+            if l.start_time >= tomorrow { return true; }
+            let end = match l.duration {
+                Some(d) => l.start_time.saturating_add(d.max(0)),
+                None => now.max(l.start_time),
+            };
+            if end <= today_mid { return true; }
+            if l.start_time < today_mid {
+                l.duration = Some(today_mid.saturating_sub(l.start_time));
+                return true;
+            }
+            false
         });
         cache.year.extend(today_logs.iter().cloned());
     }
@@ -1846,10 +1854,10 @@ mod tests {
             title: "main.rs",
         };
         let prev_week = dates::days_of_week(1);
-        db.insert_log(&event, prev_week[0] + 100);
+        db.insert_log(&event, prev_week[0] + 100).expect("insert log");
         db.close_dangling(prev_week[0] + 400);
         let today = dates::start_of_day(now_secs());
-        db.insert_log(&event, today + 100);
+        db.insert_log(&event, today + 100).expect("insert log");
         db.close_dangling(today + 300);
 
         let spec = QuerySpec {
@@ -1890,7 +1898,7 @@ mod tests {
             app: "editor",
             title: "main.rs",
         };
-        db.insert_log(&event, today + 100);
+        db.insert_log(&event, today + 100).expect("insert log");
         db.close_dangling(today + 200);
 
         let mut spec = QuerySpec {
@@ -1911,7 +1919,7 @@ mod tests {
         let snap = fetch_snapshot(&client, &spec, &mut cache).await;
         assert_eq!(snap.report, vec![("productivity".to_string(), 100)]);
 
-        db.insert_log(&event, today + 300);
+        db.insert_log(&event, today + 300).expect("insert log");
         db.close_dangling(today + 400);
         spec.analysis_open = false;
         let snap = fetch_snapshot(&client, &spec, &mut cache).await;
@@ -1943,7 +1951,7 @@ mod tests {
             app: "editor",
             title: "main.rs",
         };
-        db.insert_log(&event, yesterday + 100);
+        db.insert_log(&event, yesterday + 100).expect("insert log");
         db.close_dangling(yesterday + 100 + 7200);
         Command::SetLimit("editor".into(), "app".into(), 60).apply(&client).await;
         let spec = QuerySpec {
@@ -1959,7 +1967,7 @@ mod tests {
         let snap = fetch_snapshot(&client, &spec, &mut HeavyCache::default()).await;
         assert!(snap.banners.is_empty());
 
-        db.insert_log(&event, today + 100);
+        db.insert_log(&event, today + 100).expect("insert log");
         db.close_dangling(today + 100 + 7200);
         let snap = fetch_snapshot(&client, &spec, &mut HeavyCache::default()).await;
         assert!(snap.banners.iter().any(|b| b.kind == "app" && b.target == "editor"));
@@ -2008,11 +2016,57 @@ mod tests {
             app: "editor",
             title: "main.rs",
         };
-        db.insert_log(&event, today + 100);
+        db.insert_log(&event, today + 100).expect("insert log");
         db.close_dangling(today + 400);
         let second = fetch_snapshot(&client, &spec, &mut cache).await;
         assert!(cache.year_loaded, "year cache must not refetch on every poll");
         assert_eq!(today_col(&second), before + 300);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn current_year_cache_preserves_pre_midnight_part_of_cross_midnight_session() {
+        let path = std::env::temp_dir().join(format!("rasid-rune-year-cross-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let db = Arc::new(Db::open(&path));
+        let client = DataClient::local(db.clone());
+        let today = dates::start_of_day(now_secs());
+        let event = rasid_core::db::LogEvent {
+            event_type: "app",
+            category: "productivity",
+            media_kind: "",
+            friendly: "Editor",
+            site: "",
+            site_friendly: "",
+            series: "",
+            episode: "",
+            app: "editor",
+            title: "main.rs",
+        };
+        let id = db.insert_log(&event, today - 3600).expect("insert log");
+        db.close_log(id, today + 3600);
+        let spec = QuerySpec {
+            period: Period::Month,
+            selected_day: 0,
+            week_offset: 0,
+            group: GroupBy::Category,
+            query: String::new(),
+            settings_open: false,
+            analysis_open: false,
+            insights_open: false,
+        };
+        let mut cache = HeavyCache::default();
+        let snap = fetch_snapshot(&client, &spec, &mut cache).await;
+        let pre_midnight = if dates::year_range(today - 3600).0 == dates::year_range(today).0 { 3600 } else { 0 };
+        let overview = snap.overview.as_ref().unwrap();
+        assert_eq!(overview.card2_total, 3600 + pre_midnight,
+            "year total keeps both halves of a cross-midnight session");
+        assert!(cache.year.iter().any(|l| l.start_time >= today && l.duration == Some(3600)),
+            "today's live slice is present");
+        if pre_midnight > 0 {
+            assert!(cache.year.iter().any(|l| l.start_time < today && l.duration == Some(3600)),
+                "cached year retains the clipped pre-midnight segment");
+        }
         let _ = std::fs::remove_file(&path);
     }
 
@@ -2109,7 +2163,7 @@ mod tests {
             app: "editor",
             title: "main.rs",
         };
-        db.insert_log(&event, today + 10);
+        db.insert_log(&event, today + 10).expect("insert log");
         db.close_dangling(today + 3010); // 50 minutes
 
         Command::SetLimitSchedule("editor".into(), "app".into(), 60, 0, 1440, 127)
@@ -2349,9 +2403,9 @@ mod tests {
         };
         let today = dates::start_of_day(now_secs());
         let prev_week = dates::days_of_week(1);
-        db.insert_log(&event, prev_week[0] + 100);
+        db.insert_log(&event, prev_week[0] + 100).expect("insert log");
         db.close_dangling(prev_week[0] + 400);
-        db.insert_log(&event, today + 100);
+        db.insert_log(&event, today + 100).expect("insert log");
         db.close_dangling(today + 400);
         let mut spec = QuerySpec {
             period: Period::Day,
@@ -2380,7 +2434,7 @@ mod tests {
 
         // A new log increments the DB revision without a manual cache invalidation,
         // so the 5s poll refreshes Insights instead of serving stale 14-day data.
-        db.insert_log(&event, today + 500);
+        db.insert_log(&event, today + 500).expect("insert log");
         db.close_dangling(today + 700);
         let snap = fetch_snapshot(&client, &spec, &mut cache).await;
         let got = snap.insights.expect("insights refreshed");

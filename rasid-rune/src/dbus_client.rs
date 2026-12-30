@@ -908,7 +908,7 @@ mod tests {
                 title: "bash",
             },
             1000,
-        );
+        ).expect("insert log");
         assert!(!c.is_live());
         let rows = c.get_timeline(0, 2000).await;
         assert_eq!(rows.len(), 1);
@@ -960,7 +960,7 @@ mod tests {
                 title: "main.rs",
             },
             1000,
-        );
+        ).expect("insert log");
         assert!(c.activity_revision().await > before);
     }
 

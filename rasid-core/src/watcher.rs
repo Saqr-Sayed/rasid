@@ -93,7 +93,7 @@ pub fn spawn_file_watcher(db: Arc<Db>, dirs: Vec<PathBuf>) {
                         format!("{n} files in {dir}")
                     }
                 };
-                db.insert_system_event(kind, &title, now, Some(now));
+                let _ = db.insert_system_event(kind, &title, now, Some(now));
             }
         }
     });

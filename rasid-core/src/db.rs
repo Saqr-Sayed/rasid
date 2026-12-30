@@ -1,11 +1,14 @@
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::sync::Mutex;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::classifier::{builtin_name, short_name};
+
+const SCHEMA_VERSION: i64 = 1;
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 pub struct LogEntry {
@@ -169,9 +172,25 @@ impl Db {
         let path = path.as_ref();
         let conn = Connection::open(path)
             .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+        if conn
+            .is_readonly(rusqlite::MAIN_DB)
+            .map_err(|e| format!("cannot check {} write access: {e}", path.display()))?
+        {
+            return Err(format!("{} is read-only", path.display()));
+        }
         harden_file_permissions(path);
-        conn.execute_batch("PRAGMA foreign_keys = ON;")
-            .map_err(|e| format!("cannot enable foreign keys: {e}"))?;
+        conn.busy_timeout(Duration::from_secs(5))
+            .map_err(|e| format!("cannot set busy timeout: {e}"))?;
+        conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;")
+            .map_err(|e| format!("cannot configure connection: {e}"))?;
+        let journal: String = conn
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .map_err(|e| format!("cannot read journal mode: {e}"))?;
+        if !journal.eq_ignore_ascii_case("wal") {
+            let _: String = conn
+                .query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))
+                .map_err(|e| format!("cannot enable WAL: {e}"))?;
+        }
         let check: String = conn
             .query_row("PRAGMA quick_check", [], |r| r.get(0))
             .map_err(|e| format!("integrity check failed: {e}"))?;
@@ -183,7 +202,7 @@ impl Db {
             path: path.to_path_buf(),
             storage_error: None,
         };
-        db.migrate();
+        db.migrate()?;
         Ok(db)
     }
 
@@ -208,7 +227,9 @@ impl Db {
             path: path.to_path_buf(),
             storage_error: Some(err),
         };
-        db.migrate();
+        if let Err(err) = db.migrate() {
+            eprintln!("rasid-db: degraded migration failed: {err}");
+        }
         db
     }
 
@@ -216,158 +237,188 @@ impl Db {
         self.storage_error.clone()
     }
 
-    fn migrate(&self) {
-        let conn = self.conn.lock().unwrap();
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS activity_logs (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                event_type TEXT NOT NULL CHECK(event_type IN ('system','app','media')),
-                app_name TEXT NOT NULL DEFAULT '',
-                window_title TEXT NOT NULL DEFAULT '',
-                start_time INTEGER NOT NULL,
-                end_time INTEGER,
-                duration INTEGER
-            );
-            CREATE INDEX IF NOT EXISTS idx_start_time ON activity_logs(start_time);
-            CREATE INDEX IF NOT EXISTS idx_window_title ON activity_logs(window_title);
-            CREATE INDEX IF NOT EXISTS idx_event_type ON activity_logs(event_type);
-            CREATE TABLE IF NOT EXISTS name_overrides (
-                app_id TEXT PRIMARY KEY,
-                friendly TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS limits (
-                target TEXT PRIMARY KEY,
-                kind TEXT NOT NULL CHECK(kind IN ('app','category','site')),
-                daily_minutes INTEGER NOT NULL,
-                start_minute INTEGER NOT NULL DEFAULT 0,
-                end_minute INTEGER NOT NULL DEFAULT 1440,
-                days_mask INTEGER NOT NULL DEFAULT 127,
-                snooze_until INTEGER NOT NULL DEFAULT 0
-            );
-            CREATE TABLE IF NOT EXISTS goals (
-                target TEXT PRIMARY KEY,
-                kind TEXT NOT NULL CHECK(kind IN ('app','category','site')),
-                weekly_minutes INTEGER NOT NULL,
-                direction TEXT NOT NULL CHECK(direction IN ('max','min'))
-            );
-            CREATE TABLE IF NOT EXISTS settings (
-                key TEXT PRIMARY KEY,
-                value TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS custom_categories (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                kind TEXT NOT NULL CHECK(kind IN ('app','site')),
-                target TEXT NOT NULL,
-                display_name TEXT NOT NULL,
-                UNIQUE(kind, target)
-            );
-            CREATE TABLE IF NOT EXISTS categories (
-                id           INTEGER PRIMARY KEY AUTOINCREMENT,
-                name         TEXT NOT NULL UNIQUE,
-                slug         TEXT NOT NULL DEFAULT '',
-                color        TEXT NOT NULL DEFAULT '#8a7f6e',
-                is_builtin   INTEGER NOT NULL DEFAULT 0,
-                is_deletable INTEGER NOT NULL DEFAULT 1,
-                sort         INTEGER NOT NULL DEFAULT 0
-            );
-            CREATE TABLE IF NOT EXISTS category_members (
-                id          INTEGER PRIMARY KEY AUTOINCREMENT,
-                category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
-                kind        TEXT NOT NULL CHECK (kind IN ('app','site')),
-                target      TEXT NOT NULL,
-                UNIQUE (kind, target)
-            );
-            CREATE INDEX IF NOT EXISTS idx_member_lookup ON category_members(kind, target);
-            CREATE TABLE IF NOT EXISTS ignored (
-                kind TEXT NOT NULL,
-                target TEXT NOT NULL,
-                PRIMARY KEY (kind, target)
-            );
-            CREATE TABLE IF NOT EXISTS site_overrides (
-                site TEXT PRIMARY KEY,
-                friendly TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS series_overrides (
-                pattern TEXT PRIMARY KEY,
-                name TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS archived (
-                kind TEXT NOT NULL,
-                target TEXT NOT NULL,
-                PRIMARY KEY (kind, target)
-            );
-            CREATE TABLE IF NOT EXISTS category_rules (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                category TEXT NOT NULL,
-                field TEXT NOT NULL CHECK(field IN ('app','site','title')),
-                pattern TEXT NOT NULL,
-                is_regex INTEGER NOT NULL DEFAULT 0,
-                priority INTEGER NOT NULL DEFAULT 0
-            );"
-        ).expect("migrate tables");
+    fn migrate(&self) -> Result<(), String> {
+        let schema_pending = {
+            let conn = self.conn.lock().map_err(|_| "database lock poisoned".to_string())?;
+            let version: i64 = conn
+                .query_row("PRAGMA user_version", [], |r| r.get(0))
+                .map_err(|e| format!("read schema version: {e}"))?;
+            if version >= SCHEMA_VERSION {
+                false
+            } else {
+                conn.execute_batch(
+                    "CREATE TABLE IF NOT EXISTS activity_logs (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        event_type TEXT NOT NULL CHECK(event_type IN ('system','app','media')),
+                        app_name TEXT NOT NULL DEFAULT '',
+                        window_title TEXT NOT NULL DEFAULT '',
+                        start_time INTEGER NOT NULL,
+                        end_time INTEGER,
+                        duration INTEGER
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_start_time ON activity_logs(start_time);
+                    CREATE INDEX IF NOT EXISTS idx_window_title ON activity_logs(window_title);
+                    CREATE INDEX IF NOT EXISTS idx_event_type ON activity_logs(event_type);
+                    CREATE TABLE IF NOT EXISTS name_overrides (
+                        app_id TEXT PRIMARY KEY,
+                        friendly TEXT NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS limits (
+                        target TEXT PRIMARY KEY,
+                        kind TEXT NOT NULL CHECK(kind IN ('app','category','site')),
+                        daily_minutes INTEGER NOT NULL,
+                        start_minute INTEGER NOT NULL DEFAULT 0,
+                        end_minute INTEGER NOT NULL DEFAULT 1440,
+                        days_mask INTEGER NOT NULL DEFAULT 127,
+                        snooze_until INTEGER NOT NULL DEFAULT 0
+                    );
+                    CREATE TABLE IF NOT EXISTS goals (
+                        target TEXT PRIMARY KEY,
+                        kind TEXT NOT NULL CHECK(kind IN ('app','category','site')),
+                        weekly_minutes INTEGER NOT NULL,
+                        direction TEXT NOT NULL CHECK(direction IN ('max','min'))
+                    );
+                    CREATE TABLE IF NOT EXISTS settings (
+                        key TEXT PRIMARY KEY,
+                        value TEXT NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS custom_categories (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        kind TEXT NOT NULL CHECK(kind IN ('app','site')),
+                        target TEXT NOT NULL,
+                        display_name TEXT NOT NULL,
+                        UNIQUE(kind, target)
+                    );
+                    CREATE TABLE IF NOT EXISTS categories (
+                        id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                        name         TEXT NOT NULL UNIQUE,
+                        slug         TEXT NOT NULL DEFAULT '',
+                        color        TEXT NOT NULL DEFAULT '#8a7f6e',
+                        is_builtin   INTEGER NOT NULL DEFAULT 0,
+                        is_deletable INTEGER NOT NULL DEFAULT 1,
+                        sort         INTEGER NOT NULL DEFAULT 0
+                    );
+                    CREATE TABLE IF NOT EXISTS category_members (
+                        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                        category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+                        kind        TEXT NOT NULL CHECK (kind IN ('app','site')),
+                        target      TEXT NOT NULL,
+                        UNIQUE (kind, target)
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_member_lookup ON category_members(kind, target);
+                    CREATE TABLE IF NOT EXISTS ignored (
+                        kind TEXT NOT NULL,
+                        target TEXT NOT NULL,
+                        PRIMARY KEY (kind, target)
+                    );
+                    CREATE TABLE IF NOT EXISTS site_overrides (
+                        site TEXT PRIMARY KEY,
+                        friendly TEXT NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS series_overrides (
+                        pattern TEXT PRIMARY KEY,
+                        name TEXT NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS archived (
+                        kind TEXT NOT NULL,
+                        target TEXT NOT NULL,
+                        PRIMARY KEY (kind, target)
+                    );
+                    CREATE TABLE IF NOT EXISTS category_rules (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        category TEXT NOT NULL,
+                        field TEXT NOT NULL CHECK(field IN ('app','site','title')),
+                        pattern TEXT NOT NULL,
+                        is_regex INTEGER NOT NULL DEFAULT 0,
+                        priority INTEGER NOT NULL DEFAULT 0
+                    );"
+                ).map_err(|e| format!("migrate tables: {e}"))?;
 
-        // ترحيل: limits القديمة تحظر kind='site' (SQLite لا يعدّل CHECK — إعادة بناء الجدول)
-        let limits_sql: String = conn.query_row(
-            "SELECT sql FROM sqlite_master WHERE type='table' AND name='limits'",
-            [], |r| r.get(0)).unwrap_or_default();
-        if limits_sql.contains("('app','category')") {
-            conn.execute_batch(
-                "ALTER TABLE limits RENAME TO limits_old;
-                 CREATE TABLE limits (
-                    target TEXT PRIMARY KEY,
-                    kind TEXT NOT NULL CHECK(kind IN ('app','category','site')),
-                    daily_minutes INTEGER NOT NULL,
-                    start_minute INTEGER NOT NULL DEFAULT 0,
-                    end_minute INTEGER NOT NULL DEFAULT 1440,
-                    days_mask INTEGER NOT NULL DEFAULT 127,
-                    snooze_until INTEGER NOT NULL DEFAULT 0
-                 );
-                 INSERT INTO limits(target, kind, daily_minutes) SELECT target, kind, daily_minutes FROM limits_old;
-                 DROP TABLE limits_old;"
-            ).expect("rebuild limits table");
-        }
+                // ترحيل: limits القديمة تحظر kind='site' (SQLite لا يعدّل CHECK — إعادة بناء الجدول)
+                let limits_sql: String = conn.query_row(
+                    "SELECT sql FROM sqlite_master WHERE type='table' AND name='limits'",
+                    [], |r| r.get(0)).unwrap_or_default();
+                if limits_sql.contains("('app','category')") {
+                    conn.execute_batch(
+                        "ALTER TABLE limits RENAME TO limits_old;
+                         CREATE TABLE limits (
+                            target TEXT PRIMARY KEY,
+                            kind TEXT NOT NULL CHECK(kind IN ('app','category','site')),
+                            daily_minutes INTEGER NOT NULL,
+                            start_minute INTEGER NOT NULL DEFAULT 0,
+                            end_minute INTEGER NOT NULL DEFAULT 1440,
+                            days_mask INTEGER NOT NULL DEFAULT 127,
+                            snooze_until INTEGER NOT NULL DEFAULT 0
+                         );
+                         INSERT INTO limits(target, kind, daily_minutes) SELECT target, kind, daily_minutes FROM limits_old;
+                         DROP TABLE limits_old;"
+                    ).map_err(|e| format!("rebuild limits table: {e}"))?;
+                }
 
-        let limit_cols: Vec<String> = conn.prepare("PRAGMA table_info(limits)")
-            .unwrap().query_map([], |r| r.get::<_, String>(1)).unwrap()
-            .filter_map(|r| r.ok()).collect();
-        for (col, ty) in [
-            ("start_minute", "INTEGER NOT NULL DEFAULT 0"),
-            ("end_minute", "INTEGER NOT NULL DEFAULT 1440"),
-            ("days_mask", "INTEGER NOT NULL DEFAULT 127"),
-            ("snooze_until", "INTEGER NOT NULL DEFAULT 0"),
-        ] {
-            if !limit_cols.contains(&col.to_string()) {
-                conn.execute(&format!("ALTER TABLE limits ADD COLUMN {col} {ty}"), []).expect("add limit column");
+                let limit_cols: Vec<String> = {
+                    let mut stmt = conn.prepare("PRAGMA table_info(limits)")
+                        .map_err(|e| format!("inspect limits columns: {e}"))?;
+                    let rows = stmt.query_map([], |r| r.get::<_, String>(1))
+                        .map_err(|e| format!("inspect limits columns: {e}"))?;
+                    rows.collect::<rusqlite::Result<Vec<_>>>()
+                        .map_err(|e| format!("inspect limits columns: {e}"))?
+                };
+                for (col, ty) in [
+                    ("start_minute", "INTEGER NOT NULL DEFAULT 0"),
+                    ("end_minute", "INTEGER NOT NULL DEFAULT 1440"),
+                    ("days_mask", "INTEGER NOT NULL DEFAULT 127"),
+                    ("snooze_until", "INTEGER NOT NULL DEFAULT 0"),
+                ] {
+                    if !limit_cols.contains(&col.to_string()) {
+                        conn.execute(&format!("ALTER TABLE limits ADD COLUMN {col} {ty}"), [])
+                            .map_err(|e| format!("add limit column {col}: {e}"))?;
+                    }
+                }
+
+                // SQLite لا يدعم ADD COLUMN IF NOT EXISTS — فحص يدوي
+                let existing: Vec<String> = {
+                    let mut stmt = conn.prepare("PRAGMA table_info(activity_logs)")
+                        .map_err(|e| format!("inspect activity columns: {e}"))?;
+                    let rows = stmt.query_map([], |r| r.get::<_, String>(1))
+                        .map_err(|e| format!("inspect activity columns: {e}"))?;
+                    rows.collect::<rusqlite::Result<Vec<_>>>()
+                        .map_err(|e| format!("inspect activity columns: {e}"))?
+                };
+                for (col, ty) in NEW_COLUMNS {
+                    if !existing.contains(&col.to_string()) {
+                        conn.execute(&format!("ALTER TABLE activity_logs ADD COLUMN {col} {ty}"), [])
+                            .map_err(|e| format!("add column {col}: {e}"))?;
+                    }
+                }
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_category ON activity_logs(category)", [])
+                    .map_err(|e| format!("create category index: {e}"))?;
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_series ON activity_logs(series)", [])
+                    .map_err(|e| format!("create series index: {e}"))?;
+                conn.execute_batch(
+                    "            CREATE TRIGGER IF NOT EXISTS trg_activity_logs_rev_insert\n            AFTER INSERT ON activity_logs BEGIN\n                INSERT INTO settings(key, value) VALUES('activity_revision', '1')\n                ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);\n            END;\n            DROP TRIGGER IF EXISTS trg_activity_logs_rev_update;\n            CREATE TRIGGER trg_activity_logs_rev_update\n            AFTER UPDATE ON activity_logs\n            WHEN OLD.event_type IS NOT NEW.event_type\n              OR OLD.app_name IS NOT NEW.app_name\n              OR OLD.window_title IS NOT NEW.window_title\n              OR OLD.start_time IS NOT NEW.start_time\n              OR OLD.end_time IS NOT NEW.end_time\n              OR OLD.duration IS NOT NEW.duration\n              OR OLD.friendly_name IS NOT NEW.friendly_name\n              OR OLD.site IS NOT NEW.site\n              OR OLD.site_friendly IS NOT NEW.site_friendly\n              OR OLD.category IS NOT NEW.category\n              OR OLD.series IS NOT NEW.series\n              OR OLD.episode IS NOT NEW.episode\n              OR OLD.detail IS NOT NEW.detail\n              OR OLD.media_kind IS NOT NEW.media_kind\n            BEGIN\n                INSERT INTO settings(key, value) VALUES('activity_revision', '1')\n                ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);\n            END;\n            CREATE TRIGGER IF NOT EXISTS trg_activity_logs_rev_delete\n            AFTER DELETE ON activity_logs BEGIN\n                INSERT INTO settings(key, value) VALUES('activity_revision', '1')\n                ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);\n            END;"
+                ).map_err(|e| format!("migrate activity revision triggers: {e}"))?;
+                true
             }
-        }
-
-        // SQLite لا يدعم ADD COLUMN IF NOT EXISTS — فحص يدوي
-        let existing: Vec<String> = conn.prepare("PRAGMA table_info(activity_logs)")
-            .unwrap().query_map([], |r| r.get::<_, String>(1)).unwrap()
-            .filter_map(|r| r.ok()).collect();
-        for (col, ty) in NEW_COLUMNS {
-            if !existing.contains(&col.to_string()) {
-                conn.execute(&format!("ALTER TABLE activity_logs ADD COLUMN {col} {ty}"), []).expect("add column");
-            }
-        }
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_category ON activity_logs(category)", []).ok();
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_series ON activity_logs(series)", []).ok();
-        conn.execute_batch(
-            "            CREATE TRIGGER IF NOT EXISTS trg_activity_logs_rev_insert\n            AFTER INSERT ON activity_logs BEGIN\n                INSERT INTO settings(key, value) VALUES('activity_revision', '1')\n                ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);\n            END;\n            DROP TRIGGER IF EXISTS trg_activity_logs_rev_update;\n            CREATE TRIGGER trg_activity_logs_rev_update\n            AFTER UPDATE ON activity_logs\n            WHEN OLD.event_type IS NOT NEW.event_type\n              OR OLD.app_name IS NOT NEW.app_name\n              OR OLD.window_title IS NOT NEW.window_title\n              OR OLD.start_time IS NOT NEW.start_time\n              OR OLD.end_time IS NOT NEW.end_time\n              OR OLD.duration IS NOT NEW.duration\n              OR OLD.friendly_name IS NOT NEW.friendly_name\n              OR OLD.site IS NOT NEW.site\n              OR OLD.site_friendly IS NOT NEW.site_friendly\n              OR OLD.category IS NOT NEW.category\n              OR OLD.series IS NOT NEW.series\n              OR OLD.episode IS NOT NEW.episode\n              OR OLD.detail IS NOT NEW.detail\n              OR OLD.media_kind IS NOT NEW.media_kind\n            BEGIN\n                INSERT INTO settings(key, value) VALUES('activity_revision', '1')\n                ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);\n            END;\n            CREATE TRIGGER IF NOT EXISTS trg_activity_logs_rev_delete\n            AFTER DELETE ON activity_logs BEGIN\n                INSERT INTO settings(key, value) VALUES('activity_revision', '1')\n                ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);\n            END;"
-        ).expect("migrate activity revision triggers");
-        drop(conn); // ponytail: حرّر قفل migrate قبل استدعاء دوال تفتح conn بنفسها (std Mutex غير قابل لإعادة الدخول — دون drop سيتجمّد الاختبار)
-        let was_seeded = self.seed_if_empty();
-        let listening_added = self.seed_missing_builtins();
-        let migrated = self.migrate_custom_categories();
+        };
+        let was_seeded = self.seed_if_empty()?;
+        let listening_added = self.seed_missing_builtins()?;
+        let migrated = self.migrate_custom_categories()?;
         if was_seeded || listening_added || migrated || self.has_stale_category_rows() {
-            self.reclassify_all();
+            self.reclassify_all_result()?;
         }
-        self.backfill_media_kind();
-        self.backfill_generic_media_kind();
-        self.backfill_series();
+        if schema_pending {
+            self.backfill_media_kind()?;
+            self.backfill_generic_media_kind()?;
+            self.backfill_series()?;
+            self.backfill_sites_result()?;
+            let conn = self.conn.lock().map_err(|_| "database lock poisoned".to_string())?;
+            conn.pragma_update(None, "user_version", SCHEMA_VERSION)
+                .map_err(|e| format!("record schema version: {e}"))?;
+        }
+        Ok(())
     }
 
-    pub fn insert_log(&self, e: &LogEvent, t: i64) -> i64 {
+    pub fn insert_log(&self, e: &LogEvent, t: i64) -> Option<i64> {
         let conn = self.conn.lock().unwrap();
         if let Err(err) = conn.execute(
             "INSERT INTO activity_logs(event_type,app_name,window_title,start_time,
@@ -376,8 +427,9 @@ impl Db {
             params![e.event_type, e.app, e.title, t, e.friendly, e.site, e.site_friendly, e.category, e.series, e.episode, e.media_kind],
         ) {
             eprintln!("rasid-db: insert_log failed: {err}");
+            return None;
         }
-        conn.last_insert_rowid()
+        Some(conn.last_insert_rowid())
     }
 
     /// Closes any entries left open by a previous run (crash/kill/reboot).
@@ -390,14 +442,16 @@ impl Db {
             .unwrap_or(0);
         let end = if last_alive > 0 && now - last_alive > 60 { last_alive } else { now };
         let conn = self.conn.lock().unwrap();
-        conn.execute(
+        if let Err(err) = conn.execute(
             "UPDATE activity_logs SET end_time=MAX(start_time,?1), duration=MAX(0,?1-start_time) WHERE end_time IS NULL",
             params![end],
-        ).unwrap();
+        ) {
+            eprintln!("rasid-db: close_dangling failed: {err}");
+        }
     }
 
     /// Inserts a system event row (boot/login/logout/power_off/sleep/wake/...).
-    pub fn insert_system_event(&self, detail: &str, title: &str, start: i64, end: Option<i64>) -> i64 {
+    pub fn insert_system_event(&self, detail: &str, title: &str, start: i64, end: Option<i64>) -> Option<i64> {
         let conn = self.conn.lock().unwrap();
         let (end_time, duration) = match end {
             Some(e) => {
@@ -413,8 +467,9 @@ impl Db {
             params![title, start, end_time, duration, detail],
         ) {
             eprintln!("rasid-db: insert_system_event failed: {err}");
+            return None;
         }
-        conn.last_insert_rowid()
+        Some(conn.last_insert_rowid())
     }
 
     pub fn close_log(&self, id: i64, end: i64) {
@@ -779,7 +834,8 @@ impl Db {
     pub fn set_limit_snooze(&self, target: &str, until: i64) {
         let conn = self.conn.lock().unwrap();
         if let Err(err) = conn.execute(
-            "UPDATE limits SET snooze_until=?2 WHERE target=?1",
+            "UPDATE limits SET snooze_until=?2
+             WHERE (kind='site' AND lower(target)=lower(?1)) OR (kind!='site' AND target=?1)",
             params![target, until.max(0)],
         ) { eprintln!("rasid-db: set_limit_snooze failed: {err}"); }
     }
@@ -1423,20 +1479,56 @@ impl Db {
     /// إعادة اشتقاق الموقع للصفوف القديمة بعد تحسين extractor —
     /// للمتصفحات فقط، الفئة لا تتغير، النتيجة خاملة عند التكرار.
     pub fn backfill_sites(&self) {
-        let rows: Vec<(i64, String, String)> = {
-            let conn = self.conn.lock().unwrap();
-            let mut stmt = conn.prepare("SELECT id, app_name, window_title FROM activity_logs").unwrap();
-            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap()
-                .filter_map(|r| r.ok()).collect()
-        };
-        for (id, app, title) in rows {
-            if !crate::classifier::is_browser_app(&app) { continue; }
-            let e = crate::classifier::enrich(&app, &title);
-            let site_friendly = self.site_friendly_name(&e.site);
-            self.conn.lock().unwrap().execute(
-                "UPDATE activity_logs SET site=?2, site_friendly=?3 WHERE id=?1",
-                params![id, e.site, site_friendly]).ok();
+        if let Err(err) = self.backfill_sites_result() {
+            eprintln!("rasid-db: backfill_sites failed: {err}");
         }
+    }
+
+    fn backfill_sites_result(&self) -> Result<(), String> {
+        let overrides: HashMap<String, String> = self.get_site_overrides().into_iter().collect();
+        let rows: Vec<(i64, String, String, String, String)> = {
+            let conn = self.conn.lock().map_err(|_| "database lock poisoned".to_string())?;
+            let mut stmt = conn.prepare(
+                "SELECT id, app_name, window_title, site, site_friendly FROM activity_logs
+                 WHERE event_type IN ('app','media')"
+            ).map_err(|e| format!("backfill_sites query: {e}"))?;
+            let mapped = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            }).map_err(|e| format!("backfill_sites query: {e}"))?;
+            let mut browser_rows: Vec<(i64, String, String, String, String)> = Vec::new();
+            for row in mapped {
+                let row = row.map_err(|e| format!("backfill_sites row: {e}"))?;
+                if crate::classifier::is_browser_app(&row.1) {
+                    browser_rows.push(row);
+                }
+            }
+            browser_rows
+        };
+        let mut updates = Vec::new();
+        for (id, app, title, old_site, old_friendly) in rows {
+            let e = crate::classifier::enrich(&app, &title);
+            let friendly = overrides.get(&e.site).cloned().unwrap_or_else(|| e.site.clone());
+            if e.site != old_site || friendly != old_friendly {
+                updates.push((id, e.site, friendly));
+            }
+        }
+        if updates.is_empty() { return Ok(()); }
+        let mut conn = self.conn.lock().map_err(|_| "database lock poisoned".to_string())?;
+        let tx = conn.transaction().map_err(|e| format!("backfill_sites tx: {e}"))?;
+        for (id, site, friendly) in updates {
+            tx.execute(
+                "UPDATE activity_logs SET site=?2, site_friendly=?3 WHERE id=?1",
+                params![id, site, friendly]
+            ).map_err(|e| format!("backfill_sites update: {e}"))?;
+        }
+        tx.commit().map_err(|e| format!("backfill_sites commit: {e}"))?;
+        Ok(())
     }
 
     /// كل التطبيقات المعروفة من السجل، الأحدث استخداماً أولاً.
@@ -1566,10 +1658,11 @@ impl Db {
             [], |r| r.get::<_, i64>(0)).ok().is_some()
     }
 
-    fn seed_if_empty(&self) -> bool {
-        let conn = self.conn.lock().unwrap();
-        let n: i64 = conn.query_row("SELECT COUNT(*) FROM categories", [], |r| r.get(0)).unwrap();
-        if n > 0 { return false; }
+    fn seed_if_empty(&self) -> Result<bool, String> {
+        let conn = self.conn.lock().map_err(|_| "database lock poisoned".to_string())?;
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM categories", [], |r| r.get(0))
+            .map_err(|e| format!("seed categories count: {e}"))?;
+        if n > 0 { return Ok(false); }
         let seeds: &[(&str, &str, &str, i64)] = &[
             ("وسائط", "media", "#e94560", 0),
             ("قراءة", "reading", "#16a34a", 1),
@@ -1583,7 +1676,8 @@ impl Db {
         ];
         for (name, slug, color, sort) in seeds {
             conn.execute("INSERT INTO categories(name,slug,color,is_builtin,is_deletable,sort)
-                          VALUES(?1,?2,?3,1,0,?4)", params![name, slug, color, *sort as i64]).ok();
+                          VALUES(?1,?2,?3,1,0,?4)", params![name, slug, color, *sort])
+                .map_err(|e| format!("seed category {slug}: {e}"))?;
         }
         let members: &[(&str, &str, &str)] = &[
             ("media", "site", "youtube"), ("media", "site", "youtu"),
@@ -1613,50 +1707,69 @@ impl Db {
         ];
         for (slug, kind, target) in members {
             conn.execute("INSERT INTO category_members(category_id,kind,target)
-                SELECT id,?2,?3 FROM categories WHERE slug=?1", params![slug, kind, target]).ok();
+                SELECT id,?2,?3 FROM categories WHERE slug=?1", params![slug, kind, target])
+                .map_err(|e| format!("seed member {slug}/{target}: {e}"))?;
         }
-        true
+        Ok(true)
     }
 
     /// إدراج "استماع" في قواعد مثبتة سابقاً (seed_if_empty يعمل على الفارغة فقط).
     /// تعيد true عند إدراجها — يُطلق عندها reclassify_all في migrate.
-    fn seed_missing_builtins(&self) -> bool {
-        let conn = self.conn.lock().unwrap();
+    fn seed_missing_builtins(&self) -> Result<bool, String> {
+        let conn = self.conn.lock().map_err(|_| "database lock poisoned".to_string())?;
         let exists: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM categories WHERE slug='listening'", [], |r| r.get(0)).unwrap();
-        if exists > 0 { return false; }
+            "SELECT COUNT(*) FROM categories WHERE slug='listening'", [], |r| r.get(0))
+            .map_err(|e| format!("seed listening count: {e}"))?;
+        if exists > 0 { return Ok(false); }
         conn.execute(
             "INSERT INTO categories(name,slug,color,is_builtin,is_deletable,sort)
-             VALUES('استماع','listening','#0d9488',1,0,8)", []).ok();
+             VALUES('استماع','listening','#0d9488',1,0,8)", [])
+            .map_err(|e| format!("seed listening category: {e}"))?;
         let members: &[&str] = &["spotify", "rhythmbox", "audacious", "lollypop",
             "strawberry", "cmus", "ncspot"];
         for m in members {
             conn.execute("INSERT OR IGNORE INTO category_members(category_id,kind,target)
-                SELECT id,'app',?1 FROM categories WHERE slug='listening'", params![m]).ok();
+                SELECT id,'app',?1 FROM categories WHERE slug='listening'", params![m])
+                .map_err(|e| format!("seed listening member {m}: {e}"))?;
         }
-        true
+        Ok(true)
     }
 
-    fn migrate_custom_categories(&self) -> bool {
-        let conn = self.conn.lock().unwrap();
-        let rows: Vec<(i64, String, String, String)> = conn.prepare(
-            "SELECT id, kind, target, display_name FROM custom_categories").unwrap()
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap()
-            .filter_map(|r| r.ok()).collect();
+    fn migrate_custom_categories(&self) -> Result<bool, String> {
+        let conn = self.conn.lock().map_err(|_| "database lock poisoned".to_string())?;
+        let rows: Vec<(i64, String, String, String)> = {
+            let mut stmt = conn.prepare(
+                "SELECT id, kind, target, display_name FROM custom_categories")
+                .map_err(|e| format!("migrate custom categories query: {e}"))?;
+            let mapped = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .map_err(|e| format!("migrate custom categories query: {e}"))?;
+            mapped.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|e| format!("migrate custom categories row: {e}"))?
+        };
         let mut changed = false;
         for (row_id, kind, target, name) in rows {
-            let cid: i64 = conn.query_row("SELECT id FROM categories WHERE name=?1",
-                params![&name], |r| r.get(0)).unwrap_or_else(|_| {
+            let existing: Option<i64> = conn.query_row("SELECT id FROM categories WHERE name=?1",
+                params![&name], |r| r.get(0)).optional()
+                .map_err(|e| format!("migrate custom categories find {name}: {e}"))?;
+            let cid = match existing {
+                Some(id) => id,
+                None => {
                     conn.execute("INSERT INTO categories(name,color,is_builtin,is_deletable,sort)
-                        VALUES(?1,'#8a7f6e',0,1,20)", params![&name]).ok();
-                    conn.last_insert_rowid()
-                });
+                        VALUES(?1,'#8a7f6e',0,1,20)", params![&name])
+                        .map_err(|e| format!("migrate custom categories add {name}: {e}"))?;
+                    conn.query_row("SELECT id FROM categories WHERE name=?1",
+                        params![&name], |r| r.get(0))
+                        .map_err(|e| format!("migrate custom categories lookup {name}: {e}"))?
+                }
+            };
             conn.execute("INSERT OR REPLACE INTO category_members(category_id,kind,target)
-                VALUES(?1,?2,?3)", params![cid, kind, target]).ok();
-            conn.execute("DELETE FROM custom_categories WHERE id=?1", params![row_id]).ok();
+                VALUES(?1,?2,?3)", params![cid, kind, target])
+                .map_err(|e| format!("migrate custom categories member {target}: {e}"))?;
+            conn.execute("DELETE FROM custom_categories WHERE id=?1", params![row_id])
+                .map_err(|e| format!("migrate custom categories delete {row_id}: {e}"))?;
             changed = true;
         }
-        changed
+        Ok(changed)
     }
 
     pub fn categories(&self) -> Vec<Category> {
@@ -1912,102 +2025,139 @@ impl Db {
     }
 
     pub fn reclassify_all(&self) {
-        let rows: Vec<(i64, String, String)> = {
+        if let Err(err) = self.reclassify_all_result() {
+            eprintln!("rasid-db: reclassify_all failed: {err}");
+        }
+    }
+
+    fn reclassify_all_result(&self) -> Result<(), String> {
+        let rows: Vec<(i64, String, String, String)> = {
             // ponytail: conn.prepare ضمن التعبير الأخير لا يترجم — الـ Statement يبقى
             // مقترضاً من الحارس حتى نهاية الكتلة؛ الإنشاء في جملة مستقلة كـ backfill_sites.
-            let conn = self.conn.lock().unwrap();
-            let mut stmt = conn.prepare("SELECT id, app_name, window_title FROM activity_logs
-                WHERE event_type IN ('app','media')").unwrap();
-            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap()
-                .filter_map(|r| r.ok()).collect()
+            let conn = self.conn.lock().map_err(|_| "database lock poisoned".to_string())?;
+            let mut stmt = conn.prepare(
+                "SELECT id, app_name, window_title, category FROM activity_logs
+                 WHERE event_type IN ('app','media')"
+            ).map_err(|e| format!("reclassify query: {e}"))?;
+            let mapped = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .map_err(|e| format!("reclassify query: {e}"))?;
+            mapped.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|e| format!("reclassify row: {e}"))?
         };
-        let mapped: Vec<(i64, String)> = rows.iter().map(|(id, app, title)| {
+        let mapped: Vec<(i64, String)> = rows.iter().filter_map(|(id, app, title, old_category)| {
             let e = crate::classifier::enrich(app, title);
-            (*id, self.resolve_category_with_title(app, &e.site, title, e.category))
+            let name = self.resolve_category_with_title(app, &e.site, title, e.category);
+            if name != *old_category { Some((*id, name)) } else { None }
         }).collect();
-        let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction().unwrap();
+        if mapped.is_empty() { return Ok(()); }
+        let mut conn = self.conn.lock().map_err(|_| "database lock poisoned".to_string())?;
+        let tx = conn.transaction().map_err(|e| format!("reclassify tx: {e}"))?;
         for (id, name) in mapped {
-            tx.execute("UPDATE activity_logs SET category=?1 WHERE id=?2", params![name, id]).ok();
+            tx.execute("UPDATE activity_logs SET category=?1 WHERE id=?2", params![name, id])
+                .map_err(|e| format!("reclassify update: {e}"))?;
         }
-        tx.commit().ok();
+        tx.commit().map_err(|e| format!("reclassify commit: {e}"))?;
+        Ok(())
     }
 
     /// تعبئة media_kind للصفوف القديمة من المصنف — تمريرة خاملة بمعاملة
     /// واحدة (بنمط reclassify_all)؛ تتقلص لصفر عمل بعد أول إقلاع.
-    fn backfill_media_kind(&self) {
+    fn backfill_media_kind(&self) -> Result<(), String> {
         let rows: Vec<(i64, String, String)> = {
-            let conn = self.conn.lock().unwrap();
-            let mut stmt = conn.prepare("SELECT id, app_name, window_title FROM activity_logs
-                WHERE media_kind = '' AND event_type IN ('app','media')").unwrap();
-            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap()
-                .filter_map(|r| r.ok()).collect()
+            let conn = self.conn.lock().map_err(|_| "database lock poisoned".to_string())?;
+            let mut stmt = conn.prepare(
+                "SELECT id, app_name, window_title FROM activity_logs
+                 WHERE media_kind = '' AND event_type IN ('app','media')"
+            ).map_err(|e| format!("backfill_media_kind query: {e}"))?;
+            let mapped = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .map_err(|e| format!("backfill_media_kind query: {e}"))?;
+            mapped.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|e| format!("backfill_media_kind row: {e}"))?
         };
-        if rows.is_empty() { return; }
-        let mapped: Vec<(i64, String)> = rows.iter().map(|(id, app, title)| {
-            let e = crate::classifier::enrich(app, title);
-            (*id, e.media_kind.to_string())
+        let mapped: Vec<(i64, String)> = rows.into_iter().filter_map(|(id, app, title)| {
+            let e = crate::classifier::enrich(&app, &title);
+            if e.media_kind.is_empty() { None } else { Some((id, e.media_kind.to_string())) }
         }).collect();
-        let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction().unwrap();
+        if mapped.is_empty() { return Ok(()); }
+        let mut conn = self.conn.lock().map_err(|_| "database lock poisoned".to_string())?;
+        let tx = conn.transaction().map_err(|e| format!("backfill_media_kind tx: {e}"))?;
         for (id, kind) in mapped {
-            tx.execute("UPDATE activity_logs SET media_kind=?1 WHERE id=?2", params![kind, id]).ok();
+            tx.execute("UPDATE activity_logs SET media_kind=?1 WHERE id=?2", params![kind, id])
+                .map_err(|e| format!("backfill_media_kind update: {e}"))?;
         }
-        tx.commit().ok();
+        tx.commit().map_err(|e| format!("backfill_media_kind commit: {e}"))?;
+        Ok(())
     }
 
     /// تنظيف صفوف العناوين العامة القديمة: إعادة اشتقاق enrich لصفوف
     /// media_kind != '' — إن عادت '' (عنوان عام محجوب بالحارس الجديد) تُمسح.
     /// تمريرة خاملة بمعاملة واحدة (بنمط backfill_media_kind)؛ تُستدعى في
     /// migrate بين backfill_media_kind وbackfill_series (القرار 17).
-    fn backfill_generic_media_kind(&self) {
+    fn backfill_generic_media_kind(&self) -> Result<(), String> {
         let rows: Vec<(i64, String, String)> = {
-            let conn = self.conn.lock().unwrap();
-            let mut stmt = conn.prepare("SELECT id, app_name, window_title FROM activity_logs
-                WHERE media_kind != '' AND event_type IN ('app','media')").unwrap();
-            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap()
-                .filter_map(|r| r.ok()).collect()
+            let conn = self.conn.lock().map_err(|_| "database lock poisoned".to_string())?;
+            let mut stmt = conn.prepare(
+                "SELECT id, app_name, window_title FROM activity_logs
+                 WHERE media_kind != '' AND event_type IN ('app','media')"
+            ).map_err(|e| format!("backfill_generic query: {e}"))?;
+            let mapped = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .map_err(|e| format!("backfill_generic query: {e}"))?;
+            mapped.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|e| format!("backfill_generic row: {e}"))?
         };
         let mapped: Vec<i64> = rows.iter().filter_map(|(id, app, title)| {
             if crate::classifier::enrich(app, title).media_kind.is_empty() { Some(*id) } else { None }
         }).collect();
-        if mapped.is_empty() { return; }
-        let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction().unwrap();
+        if mapped.is_empty() { return Ok(()); }
+        let mut conn = self.conn.lock().map_err(|_| "database lock poisoned".to_string())?;
+        let tx = conn.transaction().map_err(|e| format!("backfill_generic tx: {e}"))?;
         for id in mapped {
-            tx.execute("UPDATE activity_logs SET media_kind='' WHERE id=?1", params![id]).ok();
+            tx.execute("UPDATE activity_logs SET media_kind='' WHERE id=?1", params![id])
+                .map_err(|e| format!("backfill_generic update: {e}"))?;
         }
-        tx.commit().ok();
+        tx.commit().map_err(|e| format!("backfill_generic commit: {e}"))?;
+        Ok(())
     }
 
     /// اشتقاق series/episode لصفوف الوسائط القديمة الفارغة: تجاوز إن وُجد وإلا
     /// enrich (episode يُعاد اشتقاقه مع السلسلة — كلاهما فارغٌ تاريخياً).
     /// تمريرة خاملة بمعاملة واحدة (بنمط backfill_media_kind)؛ حارس series=''
     /// لا يمسّ الصفوف ذات السلسلة الجيدة؛ سياق المجلد لا يُسترد تاريخياً.
-    fn backfill_series(&self) {
+    fn backfill_series(&self) -> Result<(), String> {
         let rows: Vec<(i64, String, String, String)> = {
-            let conn = self.conn.lock().unwrap();
-            let mut stmt = conn.prepare("SELECT id, app_name, window_title, episode FROM activity_logs
-                WHERE series = '' AND media_kind IN ('reading','watching','listening')").unwrap();
-            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap()
-                .filter_map(|r| r.ok()).collect()
+            let conn = self.conn.lock().map_err(|_| "database lock poisoned".to_string())?;
+            let mut stmt = conn.prepare(
+                "SELECT id, app_name, window_title, episode FROM activity_logs
+                 WHERE series = '' AND media_kind IN ('reading','watching','listening')"
+            ).map_err(|e| format!("backfill_series query: {e}"))?;
+            let mapped = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .map_err(|e| format!("backfill_series query: {e}"))?;
+            mapped.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|e| format!("backfill_series row: {e}"))?
         };
-        if rows.is_empty() { return; }
-        let mapped: Vec<(i64, String, String)> = rows.iter().map(|(id, app, title, old_episode)| {
-            let e = crate::classifier::enrich(app, title);
-            let series = self.resolve_series(app, title).unwrap_or(e.series);
+        if rows.is_empty() { return Ok(()); }
+        let mapped: Vec<(i64, String, String)> = rows.into_iter().filter_map(|(id, app, title, old_episode)| {
+            let e = crate::classifier::enrich(&app, &title);
+            let series = self.resolve_series(&app, &title).unwrap_or(e.series);
             // إن بقي series فارغاً (بلا نمط ولا enrich) نُبقي episode القديم كما هو
             // (حارس: لا نُفسد episode لوحده من صفوف شبه-مصنفة).
             let episode = if series.is_empty() { old_episode.clone() } else { e.episode };
-            (*id, series, episode)
+            if series.is_empty() && episode == old_episode {
+                None
+            } else {
+                Some((id, series, episode))
+            }
         }).collect();
-        let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction().unwrap();
+        if mapped.is_empty() { return Ok(()); }
+        let mut conn = self.conn.lock().map_err(|_| "database lock poisoned".to_string())?;
+        let tx = conn.transaction().map_err(|e| format!("backfill_series tx: {e}"))?;
         for (id, series, episode) in mapped {
             tx.execute("UPDATE activity_logs SET series=?1, episode=?2 WHERE id=?3",
-                params![series, episode, id]).ok();
+                params![series, episode, id])
+                .map_err(|e| format!("backfill_series update: {e}"))?;
         }
-        tx.commit().ok();
+        tx.commit().map_err(|e| format!("backfill_series commit: {e}"))?;
+        Ok(())
     }
 }
 
@@ -2024,9 +2174,9 @@ mod tests {
     #[test]
     fn json_export_import_round_trips_and_skips_duplicates() {
         let db = tmp_db("json-export-src");
-        let id = db.insert_log(&test_event("firefox", "hello, \"world\""), 9_000);
+        let id = db.insert_log(&test_event("firefox", "hello, \"world\""), 9_000).expect("insert log");
         db.close_log(id, 9_060);
-        db.insert_system_event("boot", "System boot", 9_500, Some(9_600));
+        db.insert_system_event("boot", "System boot", 9_500, Some(9_600)).expect("insert system event");
         db.set_setting("review_note:9000", "inside note");
         db.set_setting("review_note:50000", "outside note");
         let path = std::env::temp_dir().join(format!("rasid-json-{}.json", std::process::id()));
@@ -2062,9 +2212,9 @@ mod tests {
                 site: "", site_friendly: "", series: "", episode: "", app: "editor", title: "main.rs",
             },
             1000,
-        );
+        ).expect("insert log");
         db.close_log(id, 1600);
-        db.insert_system_event("boot", "", 1000, Some(2000));
+        db.insert_system_event("boot", "", 1000, Some(2000)).expect("insert system event");
         assert_eq!(db.activity_total(0, 9999), 600);
         db.set_limit("editor", "app", 30);
         db.set_limit_snooze("editor", 9999);
@@ -2084,7 +2234,7 @@ mod tests {
                 title: "main.rs",
             },
             1000,
-        );
+        ).expect("insert log");
         db.close_log(id, 1060);
         let rows = db.get_summary_logs(900, 1100);
         assert_eq!(rows.len(), 1);
@@ -2107,13 +2257,13 @@ mod tests {
             event_type: "app", category: "productivity", media_kind: "", friendly: "Editor",
             site: "", site_friendly: "", series: "", episode: "", app: "editor", title: "main.rs",
         };
-        let id = db.insert_log(&event, 1000);
+        let id = db.insert_log(&event, 1000).expect("insert log");
         let after_insert = db.activity_revision();
         assert!(after_insert > start);
         db.close_log(id, 1600);
         let after_close = db.activity_revision();
         assert!(after_close > after_insert);
-        db.insert_system_event("boot", "System boot", 2000, Some(2100));
+        db.insert_system_event("boot", "System boot", 2000, Some(2100)).expect("insert system event");
         assert!(db.activity_revision() > after_close);
     }
 
@@ -2145,7 +2295,7 @@ mod tests {
     #[test] fn migration_adds_columns_to_old_db() {
         let db = tmp_db("migrate");
         db.insert_log(&LogEvent { event_type: "app", category: "productivity", media_kind: "", friendly: "الطرفية",
-            site: "", site_friendly: "", series: "", episode: "", app: "org.gnome.Ptyxis.desktop", title: "bash" }, 1000);
+            site: "", site_friendly: "", series: "", episode: "", app: "org.gnome.Ptyxis.desktop", title: "bash" }, 1000).expect("insert log");
         let rows = db.get_timeline(0, 2000);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].friendly_name, "الطرفية");
@@ -2157,7 +2307,7 @@ mod tests {
         let db = tmp_db("mediakind");
         let id = db.insert_log(&LogEvent { event_type: "media", category: "listening", media_kind: "listening",
             friendly: "", site: "", site_friendly: "", series: "", episode: "",
-            app: "spotify.desktop", title: "أغنية - spotify" }, 1000);
+            app: "spotify.desktop", title: "أغنية - spotify" }, 1000).expect("insert log");
         let kind: String = db.conn.lock().unwrap().query_row(
             "SELECT media_kind FROM activity_logs WHERE id=?1", params![id], |r| r.get(0)).unwrap();
         assert_eq!(kind, "listening");
@@ -2177,7 +2327,7 @@ mod tests {
         let now = 10_000;
         for (app, friendly, dur_sec) in [("a", "تطبيق أ", 60), ("a", "تطبيق أ", 30), ("b", "تطبيق ب", 10)] {
             let id = db.insert_log(&LogEvent { event_type: "app", category: "other", media_kind: "", friendly,
-                site: "", site_friendly: "", series: "", episode: "", app, title: "t" }, now);
+                site: "", site_friendly: "", series: "", episode: "", app, title: "t" }, now).expect("insert log");
             db.close_log(id, now + dur_sec);
         }
         let r = db.get_report(0, 999_999, "app");
@@ -2187,7 +2337,7 @@ mod tests {
     #[test] fn report_groups_by_category_and_series() {
         let db = tmp_db("report2");
         let id = db.insert_log(&LogEvent { event_type: "media", category: "media", media_kind: "", friendly: "مشغل",
-            site: "", site_friendly: "", series: "الدرس", episode: "26", app: "mpv", title: "الدرس 26" }, 1000);
+            site: "", site_friendly: "", series: "الدرس", episode: "26", app: "mpv", title: "الدرس 26" }, 1000).expect("insert log");
         db.close_log(id, 1100);
         let cat = db.get_report(0, 999_999, "category");
         assert_eq!(cat, vec![("media".to_string(), 100)]);
@@ -2200,7 +2350,7 @@ mod tests {
     #[test] fn close_dangling_closes_open_rows() {
         let db = tmp_db("dangling");
         let id = db.insert_log(&LogEvent { event_type: "app", category: "other", media_kind: "", friendly: "",
-            site: "", site_friendly: "", series: "", episode: "", app: "x", title: "y" }, 1000);
+            site: "", site_friendly: "", series: "", episode: "", app: "x", title: "y" }, 1000).expect("insert log");
         db.close_dangling(2000);
         let (end, dur): (i64, i64) = db.conn.lock().unwrap().query_row(
             "SELECT end_time, duration FROM activity_logs WHERE id=?1", params![id],
@@ -2212,7 +2362,7 @@ mod tests {
         // power cut: stale last_alive (5000) → dangling entry closes there, not at boot (10000)
         let db1 = tmp_db("dangling-la1");
         let id1 = db1.insert_log(&LogEvent { event_type: "app", category: "other", media_kind: "", friendly: "",
-            site: "", site_friendly: "", series: "", episode: "", app: "x", title: "y" }, 1000);
+            site: "", site_friendly: "", series: "", episode: "", app: "x", title: "y" }, 1000).expect("insert log");
         db1.set_setting("last_alive", "5000");
         db1.close_dangling(10000);
         let (end, dur): (i64, i64) = db1.conn.lock().unwrap().query_row(
@@ -2223,7 +2373,7 @@ mod tests {
         // fresh last_alive (≤60s ago) → close at now
         let db2 = tmp_db("dangling-la2");
         let id2 = db2.insert_log(&LogEvent { event_type: "app", category: "other", media_kind: "", friendly: "",
-            site: "", site_friendly: "", series: "", episode: "", app: "x", title: "y" }, 1000);
+            site: "", site_friendly: "", series: "", episode: "", app: "x", title: "y" }, 1000).expect("insert log");
         db2.set_setting("last_alive", "9950");
         db2.close_dangling(10000);
         let (end, dur): (i64, i64) = db2.conn.lock().unwrap().query_row(
@@ -2234,7 +2384,7 @@ mod tests {
         // no last_alive → close at now
         let db3 = tmp_db("dangling-la3");
         let id3 = db3.insert_log(&LogEvent { event_type: "app", category: "other", media_kind: "", friendly: "",
-            site: "", site_friendly: "", series: "", episode: "", app: "x", title: "y" }, 1000);
+            site: "", site_friendly: "", series: "", episode: "", app: "x", title: "y" }, 1000).expect("insert log");
         db3.close_dangling(10000);
         let (end, dur): (i64, i64) = db3.conn.lock().unwrap().query_row(
             "SELECT end_time, duration FROM activity_logs WHERE id=?1", params![id3],
@@ -2244,7 +2394,7 @@ mod tests {
 
     #[test] fn insert_system_event_rows() {
         let db = tmp_db("sysevent");
-        let id = db.insert_system_event("sleep", "", 1000, None);
+        let id = db.insert_system_event("sleep", "", 1000, None).expect("insert system event");
         let (ty, det, end, dur): (String, String, Option<i64>, Option<i64>) =
             db.conn.lock().unwrap().query_row(
                 "SELECT event_type, detail, end_time, duration FROM activity_logs WHERE id=?1",
@@ -2262,7 +2412,7 @@ mod tests {
         assert_eq!(end, Some(2000));
         assert_eq!(dur, Some(1000));
 
-        let boot = db.insert_system_event("boot", "", 3000, Some(3000));
+        let boot = db.insert_system_event("boot", "", 3000, Some(3000)).expect("insert system event");
         let (end, dur): (Option<i64>, Option<i64>) = db.conn.lock().unwrap().query_row(
             "SELECT end_time, duration FROM activity_logs WHERE id=?1", params![boot],
             |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
@@ -2384,23 +2534,23 @@ mod tests {
         let db = tmp_db("content");
         let r1 = db.insert_log(&LogEvent { event_type: "app", category: "قراءة", media_kind: "reading",
             friendly: "", site: "", site_friendly: "", series: "", episode: "",
-            app: "org.gnome.Evince.desktop", title: "الرياضيات.pdf - Evince" }, 1000);
+            app: "org.gnome.Evince.desktop", title: "الرياضيات.pdf - Evince" }, 1000).expect("insert log");
         db.close_log(r1, 1100);
         let w1 = db.insert_log(&LogEvent { event_type: "media", category: "وسائط", media_kind: "watching",
             friendly: "", site: "", site_friendly: "", series: "", episode: "",
-            app: "mpv.desktop", title: "movie.mp4 - mpv" }, 2000);
+            app: "mpv.desktop", title: "movie.mp4 - mpv" }, 2000).expect("insert log");
         db.close_log(w1, 2100);
         let s1 = db.insert_log(&LogEvent { event_type: "media", category: "وسائط", media_kind: "watching",
             friendly: "", site: "", site_friendly: "", series: "SpongeBob", episode: "1x3",
-            app: "mpv.desktop", title: "SpongeBob S01E03 - mpv" }, 3000);
+            app: "mpv.desktop", title: "SpongeBob S01E03 - mpv" }, 3000).expect("insert log");
         db.close_log(s1, 3100);
         let s2 = db.insert_log(&LogEvent { event_type: "media", category: "وسائط", media_kind: "watching",
             friendly: "", site: "", site_friendly: "", series: "SpongeBob", episode: "1x4",
-            app: "mpv.desktop", title: "SpongeBob S01E04 - mpv" }, 4000);
+            app: "mpv.desktop", title: "SpongeBob S01E04 - mpv" }, 4000).expect("insert log");
         db.close_log(s2, 4100);
         let l1 = db.insert_log(&LogEvent { event_type: "media", category: "استماع", media_kind: "listening",
             friendly: "", site: "", site_friendly: "", series: "", episode: "",
-            app: "spotify.desktop", title: "أغنية - spotify" }, 5000);
+            app: "spotify.desktop", title: "أغنية - spotify" }, 5000).expect("insert log");
         db.close_log(l1, 5100);
 
         let content = db.get_content(0, 999_999);
@@ -2419,13 +2569,13 @@ mod tests {
         // صف مفتوح (duration NULL — لم يُغلق): يُحتسب حتى now
         db.insert_log(&LogEvent { event_type: "media", category: "وسائط", media_kind: "watching",
             friendly: "", site: "", site_friendly: "", series: "", episode: "",
-            app: "mpv.desktop", title: "movie.mp4 - mpv" }, 1000);
+            app: "mpv.desktop", title: "movie.mp4 - mpv" }, 1000).expect("insert log");
         // تطبيق عادي media_kind=''
         db.insert_log(&LogEvent { event_type: "app", category: "إنتاجية", media_kind: "",
             friendly: "", site: "", site_friendly: "", series: "", episode: "",
-            app: "code.desktop", title: "main.rs" }, 2000);
+            app: "code.desktop", title: "main.rs" }, 2000).expect("insert log");
         // صف نظامي media_kind=''
-        db.insert_system_event("boot", "", 3000, Some(3000));
+        db.insert_system_event("boot", "", 3000, Some(3000)).expect("insert system event");
         assert_eq!(
             db.get_content_at(0, 1299, 1300),
             vec![("watching".to_string(), String::new(), "movie.mp4".to_string(), 300)]
@@ -2436,13 +2586,13 @@ mod tests {
     fn close_log_and_system_event_clamp_negative_durations() {
         let db = tmp_db("clamp-neg");
         let id = db.insert_log(&LogEvent { event_type: "app", category: "other", media_kind: "",
-            friendly: "", site: "", site_friendly: "", series: "", episode: "", app: "x", title: "y" }, 2000);
+            friendly: "", site: "", site_friendly: "", series: "", episode: "", app: "x", title: "y" }, 2000).expect("insert log");
         db.close_log(id, 1000);
         let (end, dur): (Option<i64>, Option<i64>) = db.conn.lock().unwrap().query_row(
             "SELECT end_time, duration FROM activity_logs WHERE id=?1", params![id],
             |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!((end, dur), (Some(2000), Some(0)));
-        let sid = db.insert_system_event("away", "", 2000, Some(1000));
+        let sid = db.insert_system_event("away", "", 2000, Some(1000)).expect("insert system event");
         let dur: Option<i64> = db.conn.lock().unwrap().query_row(
             "SELECT duration FROM activity_logs WHERE id=?1", params![sid], |r| r.get(0)).unwrap();
         assert_eq!(dur, Some(0));
@@ -2452,7 +2602,7 @@ mod tests {
     fn close_dangling_clamps_to_row_start() {
         let db = tmp_db("dangling-clamp");
         let id = db.insert_log(&LogEvent { event_type: "app", category: "other", media_kind: "",
-            friendly: "", site: "", site_friendly: "", series: "", episode: "", app: "x", title: "y" }, 2000);
+            friendly: "", site: "", site_friendly: "", series: "", episode: "", app: "x", title: "y" }, 2000).expect("insert log");
         db.set_setting("last_alive", "500");
         db.close_dangling(10000);
         let (end, dur): (Option<i64>, Option<i64>) = db.conn.lock().unwrap().query_row(
@@ -2465,7 +2615,7 @@ mod tests {
     fn aggregates_count_ongoing_and_clip_to_range() {
         let db = tmp_db("ongoing-agg");
         let id = db.insert_log(&LogEvent { event_type: "app", category: "productivity", media_kind: "",
-            friendly: "Editor", site: "", site_friendly: "", series: "", episode: "", app: "editor", title: "main.rs" }, 1000);
+            friendly: "Editor", site: "", site_friendly: "", series: "", episode: "", app: "editor", title: "main.rs" }, 1000).expect("insert log");
         assert_eq!(db.activity_total_at(0, 1499, 1300), 300);
         assert_eq!(db.activity_total_at(0, 9999, 1300), 300);
         assert_eq!(db.get_report_at(0, 1299, "app", 1300), vec![("Editor".to_string(), 300)]);
@@ -2480,7 +2630,7 @@ mod tests {
         let db = tmp_db("series-ongoing");
         db.insert_log(&LogEvent { event_type: "media", category: "media", media_kind: "watching",
             friendly: "", site: "", site_friendly: "", series: "Show", episode: "E1",
-            app: "player", title: "Show E1" }, 1000);
+            app: "player", title: "Show E1" }, 1000).expect("insert log");
         assert_eq!(db.get_series_at(0, 1099, 1050), vec![("Show".to_string(), "E1".to_string(), 50)]);
         assert_eq!(db.get_series_at(1000, 1500, 1050), vec![("Show".to_string(), "E1".to_string(), 50)]);
     }
@@ -2489,7 +2639,7 @@ mod tests {
     fn timeline_and_summary_clip_overlapping_rows() {
         let db = tmp_db("range-clip");
         let id = db.insert_log(&LogEvent { event_type: "app", category: "productivity", media_kind: "",
-            friendly: "Editor", site: "", site_friendly: "", series: "", episode: "", app: "editor", title: "main.rs" }, 1000);
+            friendly: "Editor", site: "", site_friendly: "", series: "", episode: "", app: "editor", title: "main.rs" }, 1000).expect("insert log");
         db.close_log(id, 3000);
         let first = db.get_timeline_at(0, 1999, 9999);
         assert_eq!(first.len(), 1);
@@ -2502,7 +2652,7 @@ mod tests {
         assert_eq!((summary[0].start_time, summary[0].duration), (2000, Some(1000)));
 
         let open = db.insert_log(&LogEvent { event_type: "app", category: "other", media_kind: "",
-            friendly: "", site: "", site_friendly: "", series: "", episode: "", app: "x", title: "y" }, 5000);
+            friendly: "", site: "", site_friendly: "", series: "", episode: "", app: "x", title: "y" }, 5000).expect("insert log");
         let ongoing = db.get_timeline_at(4000, 5999, 5500);
         let row = ongoing.iter().find(|r| r.id == open).unwrap();
         assert_eq!((row.start_time, row.end_time, row.duration), (5000, None, None));
@@ -2517,7 +2667,7 @@ mod tests {
         let mk = |series: &str, dur: i64, t: i64| {
             let id = db.insert_log(&LogEvent { event_type: "media", category: "وسائط", media_kind: "watching",
                 friendly: "", site: "", site_friendly: "", series, episode: "",
-                app: "mpv.desktop", title: "الدرس 1 - mpv" }, t);
+                app: "mpv.desktop", title: "الدرس 1 - mpv" }, t).expect("insert log");
             db.close_log(id, t + dur);
         };
         mk("الدرس", 30, 1000);
@@ -2536,15 +2686,15 @@ mod tests {
         let db = tmp_db("content-order");
         let w = db.insert_log(&LogEvent { event_type: "media", category: "وسائط", media_kind: "watching",
             friendly: "", site: "", site_friendly: "", series: "الدرس", episode: "",
-            app: "mpv.desktop", title: "الدرس 1 - mpv" }, 1000);
+            app: "mpv.desktop", title: "الدرس 1 - mpv" }, 1000).expect("insert log");
         db.close_log(w, 1030);
         let l = db.insert_log(&LogEvent { event_type: "media", category: "استماع", media_kind: "listening",
             friendly: "", site: "", site_friendly: "", series: "", episode: "",
-            app: "spotify.desktop", title: "أغنية - spotify" }, 2000);
+            app: "spotify.desktop", title: "أغنية - spotify" }, 2000).expect("insert log");
         db.close_log(l, 2010);
         let w2 = db.insert_log(&LogEvent { event_type: "media", category: "وسائط", media_kind: "watching",
             friendly: "", site: "", site_friendly: "", series: "تفسير آية الكرسي", episode: "",
-            app: "mpv.desktop", title: "الدرس 1 - mpv" }, 3000);
+            app: "mpv.desktop", title: "الدرس 1 - mpv" }, 3000).expect("insert log");
         db.close_log(w2, 3010);
         let content = db.get_content(0, 999_999);
         assert_eq!(content, vec![
@@ -2577,7 +2727,7 @@ mod tests {
     fn rename_updates_history() {
         let db = tmp_db("cat-ren");
         db.insert_log(&LogEvent { event_type: "media", category: "وسائط", media_kind: "", friendly: "",
-            site: "", site_friendly: "", series: "", episode: "", app: "mpv", title: "x.mp4" }, 1000);
+            site: "", site_friendly: "", series: "", episode: "", app: "mpv", title: "x.mp4" }, 1000).expect("insert log");
         let media = db.categories().iter().find(|c| c.name == "وسائط").unwrap().clone();
         db.rename_category(media.id, "فيديو");
         assert_eq!(db.get_timeline(0, 2000)[0].category, "فيديو");
@@ -2588,7 +2738,7 @@ mod tests {
     fn rename_to_existing_name_keeps_both_and_history() {
         let db = tmp_db("cat-ren-clash");
         db.insert_log(&LogEvent { event_type: "media", category: "وسائط", media_kind: "", friendly: "",
-            site: "", site_friendly: "", series: "", episode: "", app: "vlc", title: "x.mp4" }, 1000);
+            site: "", site_friendly: "", series: "", episode: "", app: "vlc", title: "x.mp4" }, 1000).expect("insert log");
         let media = db.categories().iter().find(|c| c.name == "وسائط").unwrap().clone();
         db.rename_category(media.id, "أخرى");
         assert!(db.categories().iter().any(|c| c.id == media.id && c.name == "وسائط"),
@@ -2613,9 +2763,9 @@ mod tests {
         // خلط الترتيب فكان التوقع معكوساً على idx0.
         let db = tmp_db("cat-reclass");
         db.insert_log(&LogEvent { event_type: "app", category: "productivity", media_kind: "", friendly: "",
-            site: "", site_friendly: "", series: "", episode: "", app: "steam", title: "CS" }, 1000);
+            site: "", site_friendly: "", series: "", episode: "", app: "steam", title: "CS" }, 1000).expect("insert log");
         db.insert_log(&LogEvent { event_type: "app", category: "games", media_kind: "", friendly: "",
-            site: "", site_friendly: "", series: "", episode: "", app: "neovim", title: "x.rs" }, 2000);
+            site: "", site_friendly: "", series: "", episode: "", app: "neovim", title: "x.rs" }, 2000).expect("insert log");
         db.reclassify_all();
         assert_eq!(db.get_timeline(0, 3000)[0].category, "إنتاجية");
         let reading = db.categories().iter().find(|c| c.name == "قراءة").unwrap().clone();
@@ -2629,7 +2779,7 @@ mod tests {
     fn delete_member_reclassifies_rows() {
         let db = tmp_db("cat-del-mem");
         db.insert_log(&LogEvent { event_type: "app", category: "games", media_kind: "", friendly: "",
-            site: "", site_friendly: "", series: "", episode: "", app: "minegames", title: "x" }, 1000);
+            site: "", site_friendly: "", series: "", episode: "", app: "minegames", title: "x" }, 1000).expect("insert log");
         let reading = db.categories().iter().find(|c| c.name == "قراءة").unwrap().clone();
         db.add_category_member(reading.id, "app", "minegames");
         assert_eq!(db.get_timeline(0, 2000)[0].category, "قراءة");
@@ -2671,7 +2821,7 @@ mod tests {
         let d1 = Db::open(&path);
         d1.insert_log(&LogEvent { event_type: "app", category: "bogus", media_kind: "", friendly: "فايرفوكس",
             site: "", site_friendly: "", series: "", episode: "",
-            app: "org.mozilla.firefox.desktop", title: "t" }, 1000);
+            app: "org.mozilla.firefox.desktop", title: "t" }, 1000).expect("insert log");
         drop(d1);
         let db = Db::open(&path);
         let row = &db.get_timeline(0, 9999)[0];
@@ -2715,7 +2865,7 @@ mod tests {
         let db = tmp_db("retroapp");
         let e = LogEvent { event_type: "app", category: "browsing", media_kind: "", friendly: "فايرفوكس",
             site: "", site_friendly: "", series: "", episode: "", app: "org.mozilla.firefox.desktop", title: "t" };
-        let id = db.insert_log(&e, 1000);
+        let id = db.insert_log(&e, 1000).expect("insert log");
         db.close_log(id, 1100);
         assert_eq!(db.get_timeline(0, 9999)[0].friendly_name, "فايرفوكس");
         db.set_name_override("org.mozilla.firefox.desktop", "متصفحي");
@@ -2727,7 +2877,7 @@ mod tests {
         let e = LogEvent { event_type: "app", category: "media", media_kind: "", friendly: "فايرفوكس",
             site: "youtube.com", site_friendly: "youtube.com", series: "", episode: "",
             app: "org.mozilla.firefox.desktop", title: "t" };
-        let id = db.insert_log(&e, 1000);
+        let id = db.insert_log(&e, 1000).expect("insert log");
         db.close_log(id, 1100);
         db.set_site_override("youtube.com", "يوتيوب");
         assert_eq!(db.get_timeline(0, 9999)[0].site_friendly, "يوتيوب");
@@ -2739,9 +2889,9 @@ mod tests {
         let db = tmp_db("known");
         let e = LogEvent { event_type: "app", category: "browsing", media_kind: "", friendly: "فايرفوكس",
             site: "", site_friendly: "", series: "", episode: "", app: "org.mozilla.firefox.desktop", title: "t" };
-        let id = db.insert_log(&e, 1000);
+        let id = db.insert_log(&e, 1000).expect("insert log");
         db.close_log(id, 1100);
-        let id2 = db.insert_log(&e, 2000);
+        let id2 = db.insert_log(&e, 2000).expect("insert log");
         db.close_log(id2, 2100);
         let known = db.get_known_apps();
         assert_eq!(known.len(), 1, "التطبيق نفسه لا يتكرر");
@@ -2820,7 +2970,7 @@ mod tests {
         let e = LogEvent { event_type: "app", category: "browsing", media_kind: "", friendly: "فايرفوكس",
             site: "x", site_friendly: "x", series: "", episode: "",
             app: "org.mozilla.firefox.desktop", title: "t" };
-        let id = db.insert_log(&e, 1000);
+        let id = db.insert_log(&e, 1000).expect("insert log");
         db.close_log(id, 1100);
         assert_eq!(db.get_known_apps().len(), 1);
         assert_eq!(db.get_known_sites().len(), 1);
@@ -2845,7 +2995,7 @@ mod tests {
         for (i, s) in ["X", "x", "X / Home"].iter().enumerate() {
             let id = db.insert_log(&LogEvent { event_type: "app", category: "browsing", media_kind: "", friendly: "فايرفوكس",
                 site: s, site_friendly: s, series: "", episode: "",
-                app: "org.mozilla.firefox.desktop", title: "t" }, 1000 + i as i64);
+                app: "org.mozilla.firefox.desktop", title: "t" }, 1000 + i as i64).expect("insert log");
             db.close_log(id, 1100 + i as i64);
         }
         let known = db.get_known_sites();
@@ -2859,7 +3009,7 @@ mod tests {
         let db = Db::open(&path);
         for (app, title) in [("org.mozilla.firefox.desktop", "YouTube — Mozilla Firefox"), ("code.desktop", "main.rs")] {
             let id = db.insert_log(&LogEvent { event_type: "app", category: "media", media_kind: "", friendly: app,
-                site: "", site_friendly: "", series: "", episode: "", app, title }, 1000 + (app.len() as i64));
+                site: "", site_friendly: "", series: "", episode: "", app, title }, 1000 + (app.len() as i64)).expect("insert log");
             db.close_log(id, 2000 + (app.len() as i64));
         }
         assert_eq!(db.get_known_apps().len(), 2);
@@ -2881,7 +3031,7 @@ mod tests {
         let db = Db::open(&path);
         let id = db.insert_log(&LogEvent { event_type: "app", category: "browsing", media_kind: "", friendly: "فايرفوكس",
             site: "youtube", site_friendly: "youtube", series: "", episode: "",
-            app: "org.mozilla.firefox.desktop", title: "عنوان - YouTube — Mozilla Firefox" }, 1000);
+            app: "org.mozilla.firefox.desktop", title: "عنوان - YouTube — Mozilla Firefox" }, 1000).expect("insert log");
         db.close_log(id, 2000);
         db.archive_target("site", "youtube");
         assert!(db.get_known_sites().is_empty(), "أرشفة موقع بحروف مختلفة تختفي (حساسية الأحرف)");
@@ -2897,7 +3047,7 @@ mod tests {
         let db = Db::open(&path);
         db.archive_target("app", "code.desktop");
         db.insert_log(&LogEvent { event_type: "app", category: "media", media_kind: "", friendly: "code",
-            site: "", site_friendly: "", series: "", episode: "", app: "code.desktop", title: "main.rs" }, 1000);
+            site: "", site_friendly: "", series: "", episode: "", app: "code.desktop", title: "main.rs" }, 1000).expect("insert log");
         let rows = db.get_timeline(0, i64::MAX);
         assert_eq!(rows.len(), 1, "الأرشفة لا توقف التسجيل");
         let _ = std::fs::remove_file(&path);
@@ -2907,7 +3057,7 @@ mod tests {
         let db = tmp_db("backfill");
         let junk = db.insert_log(&LogEvent { event_type: "app", category: "other", media_kind: "", friendly: "فايرفوكس",
             site: "Calculator", site_friendly: "Calculator", series: "", episode: "",
-            app: "org.mozilla.firefox.desktop", title: "Calculator — Mozilla Firefox" }, 3000);
+            app: "org.mozilla.firefox.desktop", title: "Calculator — Mozilla Firefox" }, 3000).expect("insert log");
         db.close_log(junk, 3100);
         let old_fmt = db.insert_log(
             &LogEvent { event_type: "app", category: "other", media_kind: "", friendly: "فايرفوكس",
@@ -2915,11 +3065,11 @@ mod tests {
                 site_friendly: "X \\ DeepSeek على X: \"طويل جداً جداً من النشر\"",
                 series: "", episode: "",
                 app: "org.mozilla.firefox.desktop",
-                title: "X \\ DeepSeek على X: \"طويل جداً جداً من النشر\" — Mozilla Firefox" }, 2000);
+                title: "X \\ DeepSeek على X: \"طويل جداً جداً من النشر\" — Mozilla Firefox" }, 2000).expect("insert log");
         db.close_log(old_fmt, 2100);
         let non_browser = db.insert_log(&LogEvent { event_type: "app", category: "productivity", media_kind: "", friendly: "",
             site: "whatever", site_friendly: "whatever", series: "", episode: "",
-            app: "org.gnome.Ptyxis.desktop", title: "bash" }, 1000);
+            app: "org.gnome.Ptyxis.desktop", title: "bash" }, 1000).expect("insert log");
         db.close_log(non_browser, 1100);
 
         db.backfill_sites();
@@ -2970,12 +3120,12 @@ mod tests {
         let db = tmp_db("seriesretro");
         let empty = LogEvent { event_type: "media", category: "وسائط", media_kind: "watching", friendly: "",
             site: "", site_friendly: "", series: "", episode: "", app: "mpv.desktop", title: "الدرس 2 - mpv" };
-        let id1 = db.insert_log(&empty, 1000);
+        let id1 = db.insert_log(&empty, 1000).expect("insert log");
         db.close_log(id1, 1100);
         let weak = LogEvent { event_type: "media", category: "وسائط", media_kind: "watching", friendly: "",
             site: "", site_friendly: "", series: "الدرس", episode: "3",
             app: "mpv.desktop", title: "الدرس 3 - mpv" };
-        let id2 = db.insert_log(&weak, 2000);
+        let id2 = db.insert_log(&weak, 2000).expect("insert log");
         db.close_log(id2, 2100);
         db.set_series_override("الدرس", "تفسير آية الكرسي");
         let rows = db.get_timeline(0, 9999);
@@ -2989,9 +3139,9 @@ mod tests {
         let ev = |series: &'static str, title: &'static str| LogEvent { event_type: "media", category: "وسائط", media_kind: "watching",
             friendly: "", site: "", site_friendly: "", series, episode: "",
             app: "mpv.desktop", title };
-        let id1 = db.insert_log(&ev("كتب", "تائية أبو إسحاق الإلبيري - mpv"), 1000);
+        let id1 = db.insert_log(&ev("كتب", "تائية أبو إسحاق الإلبيري - mpv"), 1000).expect("insert log");
         db.close_log(id1, 1100);
-        let id2 = db.insert_log(&ev("علوم شرعية", "الدرس 3 - mpv"), 2000);
+        let id2 = db.insert_log(&ev("علوم شرعية", "الدرس 3 - mpv"), 2000).expect("insert log");
         db.close_log(id2, 2100);
         db.rename_series("كتب", "المكتبة");
         // ponytail: get_timeline يعيد الأحدث أولاً — نحدد الصفوف بالعنوان لا بالمؤشر
@@ -3016,7 +3166,7 @@ mod tests {
         let db = tmp_db("serclear");
         let empty = LogEvent { event_type: "media", category: "وسائط", media_kind: "watching", friendly: "",
             site: "", site_friendly: "", series: "", episode: "", app: "mpv.desktop", title: "تائية أبو إسحاق الإلبيري - mpv" };
-        let id = db.insert_log(&empty, 1000);
+        let id = db.insert_log(&empty, 1000).expect("insert log");
         db.close_log(id, 1100);
         db.set_series_override("تائية", "كتب");   // تجاوز + تطبيق رجعي على الصف القائم
         assert_eq!(db.get_timeline(0, 9999)[0].series, "كتب", "قبل المسح: صف مُطبَّق عليه");
@@ -3066,7 +3216,7 @@ mod tests {
         assert_eq!(rows[1].episode, "12", "الحلقة تُعاد اشتقاقها مع السلسلة");
         assert_eq!(rows[2].series, "الدرس");
         assert_eq!(rows[2].episode, "11");
-        db.backfill_series();
+        db.backfill_series().unwrap();
         let twice = db.get_timeline(0, 999_999);
         assert_eq!(twice, rows, "التشغيل الثاني خامل — حارس series=''");
         let _ = std::fs::remove_file(&path);
@@ -3119,9 +3269,122 @@ mod tests {
             ("الدرس 2 - mpv".to_string(), "watching".to_string()),
             ("أغنية - spotify".to_string(), "listening".to_string()),
         ], "العناوين العامة تُمسح بعد Db::open والحقيقية تبقى");
-        db.backfill_generic_media_kind();
+        db.backfill_generic_media_kind().unwrap();
         assert_eq!(kinds(&path), rows, "التشغيل الثاني خامل — الحارس media_kind != ''");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn open_enables_wal_normal_sync_and_busy_timeout() {
+        let db = tmp_db("pragmas");
+        let conn = db.conn.lock().unwrap();
+        let journal: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
+        let sync: i64 = conn.query_row("PRAGMA synchronous", [], |r| r.get(0)).unwrap();
+        let timeout: i64 = conn.query_row("PRAGMA busy_timeout", [], |r| r.get(0)).unwrap();
+        assert_eq!(journal.to_lowercase(), "wal", "WAL lets UI reads coexist with daemon writes");
+        assert_eq!(sync, 1, "NORMAL synchronous mode is durable enough under WAL");
+        assert_eq!(timeout, 5000, "writers wait briefly instead of failing immediately");
+    }
+
+    #[test]
+    fn reopen_skips_migrations_and_does_not_rewrite_rows() {
+        let path = std::env::temp_dir().join(format!("rasid-{}-no-rewrite.db", std::process::id()));
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+        let db = Db::open(&path);
+        let mut ev = test_event("editor", "main.rs");
+        ev.category = "أخرى";
+        let id = db.insert_log(&ev, 1000).expect("insert log");
+        db.close_log(id, 1100);
+        drop(db);
+
+        // Simulate a legacy unbackfilled row present when reopening a marked schema.
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute(
+                "INSERT INTO activity_logs(event_type,app_name,window_title,start_time,end_time,duration,category,media_kind)
+                 VALUES('media','mpv.desktop','Legacy S01E01 - mpv',2000,2100,100,'أخرى','')",
+                [],
+            ).unwrap();
+        }
+        let (schema_before, revision_before) = {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            let schema: i64 = conn.query_row("PRAGMA schema_version", [], |r| r.get(0)).unwrap();
+            let rev: i64 = conn.query_row(
+                "SELECT CAST(value AS INTEGER) FROM settings WHERE key='activity_revision'",
+                [], |r| r.get(0)).unwrap();
+            (schema, rev)
+        };
+
+        let db = Db::open(&path);
+        let conn = db.conn.lock().unwrap();
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        let schema_after: i64 = conn.query_row("PRAGMA schema_version", [], |r| r.get(0)).unwrap();
+        let revision_after: i64 = conn.query_row(
+            "SELECT CAST(value AS INTEGER) FROM settings WHERE key='activity_revision'",
+            [], |r| r.get(0)).unwrap();
+        let media_kind: String = conn.query_row(
+            "SELECT media_kind FROM activity_logs WHERE window_title='Legacy S01E01 - mpv'",
+            [], |r| r.get(0)).unwrap();
+        assert_eq!(version, 1, "schema marker records completed migrations");
+        assert_eq!(schema_after, schema_before, "triggers/schema must not be recreated on every open");
+        assert_eq!(revision_after, revision_before, "opening must not rewrite activity rows");
+        assert_eq!(media_kind, "", "one-time backfills must not run again on current schema");
+        drop(conn);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
+
+    #[test]
+    fn failed_insert_does_not_return_stale_rowid_or_extend_previous_row() {
+        let db = tmp_db("failed-insert");
+        let id = db.insert_log(&test_event("editor", "good"), 1000).expect("insert log");
+        db.close_log(id, 1100);
+        let bad = LogEvent { event_type: "invalid", ..test_event("bad", "bad") };
+        assert!(db.insert_log(&bad, 2000).is_none(), "a failed insert must return None");
+        db.conn.lock().unwrap().execute_batch(
+            "CREATE TRIGGER fail_system BEFORE INSERT ON activity_logs
+             WHEN NEW.event_type='system' BEGIN SELECT RAISE(ABORT,'boom'); END;"
+        ).unwrap();
+        assert!(db.insert_system_event("boot", "boot", 2000, Some(2100)).is_none(),
+            "a failed system insert must return None");
+        let rows = db.get_timeline(0, 9999);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].duration, Some(100));
+    }
+
+    #[test]
+    fn site_limit_snooze_matches_case_insensitively() {
+        let db = tmp_db("snooze-case");
+        db.set_limit("YouTube", "site", 30);
+        db.set_limit_snooze("youtube", 9999);
+        let schedules = db.get_limit_schedules();
+        assert_eq!(schedules.len(), 1);
+        assert_eq!(schedules[0].6, 9999, "snooze must persist despite site target casing");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn readonly_database_degrades_without_panicking() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::temp_dir().join(format!("rasid-{}-readonly.db", std::process::id()));
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+        drop(Db::open(&path));
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let outcome = std::panic::catch_unwind(|| {
+            let db = Db::open(&path);
+            db.storage_error()
+        });
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+        assert!(outcome.is_ok(), "opening a read-only DB must not panic");
+        assert!(outcome.unwrap().is_some(), "read-only DB must surface storage_error");
     }
 
     #[cfg(unix)]
@@ -3177,9 +3440,9 @@ mod tests {
         let _ = std::fs::remove_file(&backup_path);
         let _ = std::fs::remove_file(&export_path);
         let db = Db::open(&db_path);
-        db.insert_log(&test_event("firefox", "hello, \"world\""), 10_000);
+        db.insert_log(&test_event("firefox", "hello, \"world\""), 10_000).expect("insert log");
         db.close_log(1, 10_600);
-        db.insert_log(&test_event("oldapp", "old"), 100);
+        db.insert_log(&test_event("oldapp", "old"), 100).expect("insert log");
         db.close_log(2, 200);
         db.set_setting("review_note:15000", "inside note");
         db.set_setting("review_note:50000", "outside note");
@@ -3202,7 +3465,7 @@ mod tests {
         let _ = std::fs::remove_file(&other_path);
         {
             let target = Db::open(&other_path);
-            target.insert_log(&test_event("other", "keep"), 9_000);
+            target.insert_log(&test_event("other", "keep"), 9_000).expect("insert log");
             target.close_log(1, 9_100);
             assert!(target.restore_from(backup_path.to_str().unwrap(), false).is_err());
             assert_eq!(target.get_timeline(0, 10_000)[0].app_name, "other");
@@ -3229,9 +3492,9 @@ mod tests {
     fn retention_prunes_only_when_enabled() {
         let db = tmp_db("retention");
         let now = 10_000_000i64;
-        db.insert_log(&test_event("old", "old"), now - 100 * 86_400);
+        db.insert_log(&test_event("old", "old"), now - 100 * 86_400).expect("insert log");
         db.close_log(1, now - 100 * 86_400 + 10);
-        db.insert_log(&test_event("new", "new"), now - 10 * 86_400);
+        db.insert_log(&test_event("new", "new"), now - 10 * 86_400).expect("insert log");
         db.close_log(2, now - 10 * 86_400 + 10);
         assert_eq!(db.retention_months(), 0);
         assert_eq!(db.prune_logs(now), 0);
@@ -3267,7 +3530,7 @@ mod tests {
                 event_type: "app", category, media_kind: "", friendly, site, site_friendly,
                 series, episode, app, title,
             };
-            let id = db.insert_log(&event, 1000);
+            let id = db.insert_log(&event, 1000).expect("insert log");
             db.close_log(id, 1060);
         };
         insert("editor", "Code Editor", "100% done", "", "", "productivity", "", "");
@@ -3276,7 +3539,7 @@ mod tests {
         insert("editor", "Code Editor", "acb", "", "", "productivity", "", "");
         insert("browser", "Web Browser", "GitHub page", "github.com", "GitHub", "browsing",
                "MyShow", "E01");
-        db.insert_system_event("detail-token", "Other title", 1100, Some(1160));
+        db.insert_system_event("detail-token", "Other title", 1100, Some(1160)).expect("insert system event");
         assert_eq!(db.search("100%").iter().map(|r| r.window_title.as_str()).collect::<Vec<_>>(), vec!["100% done"]);
         assert_eq!(db.search("a_b").iter().map(|r| r.window_title.as_str()).collect::<Vec<_>>(), vec!["a_b"]);
         assert!(db.search("GitHub").iter().any(|r| r.window_title == "GitHub page"), "matches site_friendly");
@@ -3311,7 +3574,7 @@ mod tests {
             app: "editor",
             title: "Rust 2024",
         };
-        let id = db.insert_log(&event, 1000);
+        let id = db.insert_log(&event, 1000).expect("insert log");
         db.close_dangling(2000);
         db.reclassify_all();
         let rows = db.get_timeline(0, 3000);

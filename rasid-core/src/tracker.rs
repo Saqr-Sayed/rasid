@@ -27,7 +27,7 @@ pub fn flush_away_event(db: &Db, away_start: &mut Option<i64>, at: i64) {
     if let Some(start) = away_start.take() {
         let end = at.max(start);
         if end > start {
-            db.insert_system_event("away", "", start, Some(end));
+            let _ = db.insert_system_event("away", "", start, Some(end));
         }
     }
 }
@@ -120,13 +120,13 @@ pub fn run_tracker_loop<F>(
                     prev_title.clear();
                     prev_effective_title.clear();
                     prev_media_mime = None;
-                    sleep_open_id = Some(db.insert_system_event("sleep", "", at, None));
+                    sleep_open_id = db.insert_system_event("sleep", "", at, None);
                 }
                 "wake" => {
                     if let Some(id) = sleep_open_id.take() {
                         db.close_log(id, ev.at);
                     }
-                    db.insert_system_event("wake", "", ev.at, Some(ev.at));
+                    let _ = db.insert_system_event("wake", "", ev.at, Some(ev.at));
                 }
                 "power_off" | "logout" => {
                     flush_away_event(&db, &mut away_start, ev.at);
@@ -135,7 +135,7 @@ pub fn run_tracker_loop<F>(
                     prev_title.clear();
                     prev_effective_title.clear();
                     prev_media_mime = None;
-                    db.insert_system_event(ev.kind, "", ev.at, Some(ev.at));
+                    let _ = db.insert_system_event(ev.kind, "", ev.at, Some(ev.at));
                 }
                 _ => {}
             }
@@ -150,7 +150,7 @@ pub fn run_tracker_loop<F>(
             prev_title.clear();
             prev_effective_title.clear();
             prev_media_mime = None;
-            db.insert_system_event("sleep", "", last_poll, Some(now));
+            let _ = db.insert_system_event("sleep", "", last_poll, Some(now));
         }
 
         last_poll = now;
@@ -182,7 +182,7 @@ pub fn run_tracker_loop<F>(
         if let Some(start) = away_start.take() {
             let end = now.max(start);
             if end > start {
-                db.insert_system_event("away", "", start, Some(end));
+                let _ = db.insert_system_event("away", "", start, Some(end));
             }
             prev_app.clear();
             prev_title.clear();
@@ -275,8 +275,10 @@ pub fn run_tracker_loop<F>(
                 app: &app,
                 title: &effective_title,
             };
-            current_log_id = Some(db.insert_log(&log_event, now));
-            on_change(&app, &title, now);
+            current_log_id = db.insert_log(&log_event, now);
+            if current_log_id.is_some() {
+                on_change(&app, &title, now);
+            }
 
             prev_app = app.clone();
             prev_title = title.clone();
