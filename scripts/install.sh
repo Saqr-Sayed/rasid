@@ -19,6 +19,15 @@ install -m755 "$TARGET_DIR/release/rasid-daemon" "$BIN_DIR/rasid-daemon"
 install -m644 packaging/rasid.service "$SYSTEMD_DIR/rasid.service"
 install -m644 packaging/com.saqr.rasid.desktop "$APPS_DIR/com.saqr.rasid.desktop"
 cp -r packaging/icons/hicolor/* "$ICONS_DIR/"
+if [[ ! -f "$ICONS_DIR/index.theme" && -f /usr/share/icons/hicolor/index.theme ]]; then
+    install -m644 /usr/share/icons/hicolor/index.theme "$ICONS_DIR/index.theme"
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -f -t "$ICONS_DIR" >/dev/null 2>&1 || true
+fi
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
+fi
 rm -rf "$EXT_DIR/rasid@saqr"
 cp -r packaging/rasid@saqr "$EXT_DIR/"
 
