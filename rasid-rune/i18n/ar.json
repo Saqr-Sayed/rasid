@@ -384,5 +384,11 @@
   "settings.lists.displayName": "الاسم المعروض",
   "settings.lists.limitLabel": "الحد اليومي (دقيقة)",
   "settings.lists.categoryLabel": "إضافة إلى فئة",
-  "settings.lists.ignore": "استبعاد"
+  "settings.lists.ignore": "استبعاد",
+  "insights.dailyAvg": "المتوسط اليومي",
+  "insights.outOfSeven": "من أصل 7 أيام",
+  "insights.perDayValue": "{n} يومياً",
+  "update.available": "تحديث إلى {version}",
+  "update.updating": "جارٍ التحديث…",
+  "update.failed": "تعذر التحديث: {detail}"
 }

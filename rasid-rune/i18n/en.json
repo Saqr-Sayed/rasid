@@ -384,5 +384,11 @@
   "settings.lists.displayName": "Display name",
   "settings.lists.limitLabel": "Daily limit (minutes)",
   "settings.lists.categoryLabel": "Add to category",
-  "settings.lists.ignore": "Ignore"
+  "settings.lists.ignore": "Ignore",
+  "insights.dailyAvg": "Daily average",
+  "insights.outOfSeven": "out of 7 days",
+  "insights.perDayValue": "{n} per day",
+  "update.available": "Update to {version}",
+  "update.updating": "Updating…",
+  "update.failed": "Update failed: {detail}"
 }

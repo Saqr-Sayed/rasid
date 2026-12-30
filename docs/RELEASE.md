@@ -97,6 +97,12 @@ AppImage/Flatpak files listed in the table above,
 `rasid-<tag>-macos-<arch>.zip` app bundle. The GNOME extension and KDE KWin
 script are embedded in `rasid-rune`, so no separate extension archive is needed.
 
+Before tagging a release, bump `[package] version` in `rasid-rune/Cargo.toml` so
+its normalized version matches the tag (for example `v3` matches `3.0.0`). The
+workflow rejects mismatched tags. Installed apps check the latest GitHub release
+and offer a self-update from the sidebar using the matching platform asset;
+existing installs that predate the in-app updater need one manual update first.
+
 Publish a release by pushing a version tag, for example:
 
 ```sh

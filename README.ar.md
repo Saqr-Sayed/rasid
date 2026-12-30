@@ -139,4 +139,4 @@ rune bundle -p rasid-rune --bin rasid-rune --name راصد --id com.saqr.rasid \
 
 ## الترخيص
 
-[MIT](LICENSE) © 2026 سيد صقر.
+[MIT](LICENSE) © 2026 السيد صقر.
