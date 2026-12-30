@@ -8,6 +8,10 @@ use std::process::Command;
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "windows")]
+mod windows;
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const RELEASE_API_URL: &str = "https://api.github.com/repos/Saqr-Sayed/rasid/releases/latest";
 
@@ -197,10 +201,115 @@ pub fn install_update(info: &UpdateInfo) -> Result<InstallOutcome, String> {
             _ => Err("update package type is not supported on this platform".into()),
         }
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    {
+        match info.kind {
+            PackageKind::WindowsExe => windows::install_exe(info),
+            _ => Err("update package type is not supported on this platform".into()),
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        match info.kind {
+            PackageKind::MacBundle => macos::install_bundle(info),
+            _ => Err("update package type is not supported on this platform".into()),
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {
         let _ = info;
         Err("update installation is not supported on this platform yet".into())
+    }
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn parse_update_helper_args(args: &[String]) -> Option<(PathBuf, u32)> {
+    if args.len() != 3 || args[0] != "--apply-update" || args[1].is_empty() {
+        return None;
+    }
+    let pid = args[2].parse::<u32>().ok()?;
+    Some((PathBuf::from(&args[1]), pid))
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn app_bundle_path(exe: &Path) -> Option<PathBuf> {
+    exe.ancestors()
+        .find(|path| path.extension().and_then(|ext| ext.to_str()) == Some("app"))
+        .map(Path::to_path_buf)
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn find_extracted_app(dir: &Path) -> Result<PathBuf, String> {
+    let entries = fs::read_dir(dir)
+        .map_err(|e| format!("failed to read extracted update {}: {e}", dir.display()))?;
+    let mut apps = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("failed to inspect extracted update: {e}"))?;
+        let path = entry.path();
+        if path.is_dir() && path.extension().and_then(|ext| ext.to_str()) == Some("app") {
+            apps.push(path);
+        }
+    }
+    if apps.len() == 1 {
+        Ok(apps.remove(0))
+    } else {
+        Err(format!(
+            "expected one app bundle in update, found {}",
+            apps.len()
+        ))
+    }
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn remove_path(path: &Path) -> std::io::Result<()> {
+    if path.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    }
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(super) fn replace_bundle_with_backup(
+    new_bundle: &Path,
+    current_bundle: &Path,
+) -> Result<(), String> {
+    let backup = backup_path(current_bundle)?;
+    if backup.exists() {
+        let _ = remove_path(&backup);
+    }
+    let had_existing = current_bundle.exists();
+    if had_existing {
+        fs::rename(current_bundle, &backup).map_err(|e| {
+            format!(
+                "failed to back up app bundle {} to {}: {e}",
+                current_bundle.display(),
+                backup.display()
+            )
+        })?;
+    }
+    if let Err(e) = fs::rename(new_bundle, current_bundle) {
+        if had_existing {
+            let _ = fs::rename(&backup, current_bundle);
+        }
+        return Err(format!(
+            "failed to replace app bundle {} with {}: {e}",
+            current_bundle.display(),
+            new_bundle.display()
+        ));
+    }
+    if had_existing {
+        let _ = remove_path(&backup);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+pub fn maybe_run_update_helper() -> bool {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match parse_update_helper_args(&args) {
+        Some((path, pid)) => windows::apply_update(&path, pid),
+        None => false,
     }
 }
 
@@ -612,5 +721,83 @@ mod tests {
         assert!(download_asset(&bad_asset, &dir).is_err());
         assert!(!dir.join(&bad_url.asset_name).exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_helper_args_requires_exact_three_args() {
+        let args = vec![
+            "--apply-update".to_string(),
+            r"C:\Rasid\rasid-rune.exe".to_string(),
+            "1234".to_string(),
+        ];
+        assert_eq!(
+            parse_update_helper_args(&args),
+            Some((PathBuf::from(r"C:\Rasid\rasid-rune.exe"), 1234))
+        );
+        assert!(parse_update_helper_args(&[]).is_none());
+        assert!(parse_update_helper_args(&args[..2]).is_none());
+        let mut extra = args.clone();
+        extra.push("extra".into());
+        assert!(parse_update_helper_args(&extra).is_none());
+        let mut bad_pid = args.clone();
+        bad_pid[2] = "nope".into();
+        assert!(parse_update_helper_args(&bad_pid).is_none());
+        let mut bad_flag = args.clone();
+        bad_flag[0] = "--other".into();
+        assert!(parse_update_helper_args(&bad_flag).is_none());
+    }
+
+    #[test]
+    fn app_bundle_path_finds_outer_app() {
+        assert_eq!(
+            app_bundle_path(Path::new(
+                "/Applications/راصد.app/Contents/MacOS/rasid-rune"
+            )),
+            Some(PathBuf::from("/Applications/راصد.app"))
+        );
+        assert_eq!(
+            app_bundle_path(Path::new("/usr/local/bin/rasid-rune")),
+            None
+        );
+    }
+
+    #[test]
+    fn find_extracted_app_requires_single_app() {
+        let root = temp_dir("find-app");
+        let good = root.join("good");
+        fs::create_dir_all(good.join("راصد.app/Contents/MacOS")).unwrap();
+        fs::write(good.join("راصد.app/Contents/MacOS/rasid-rune"), "bin").unwrap();
+        assert_eq!(find_extracted_app(&good).unwrap(), good.join("راصد.app"));
+
+        let empty = root.join("empty");
+        fs::create_dir_all(&empty).unwrap();
+        assert!(find_extracted_app(&empty).is_err());
+
+        let two = root.join("two");
+        fs::create_dir_all(two.join("A.app")).unwrap();
+        fs::create_dir_all(two.join("B.app")).unwrap();
+        assert!(find_extracted_app(&two).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn replace_bundle_restores_current_bundle_when_move_fails() {
+        let root = temp_dir("replace-bundle");
+        let current = root.join("راصد.app");
+        fs::create_dir_all(&current).unwrap();
+        fs::write(current.join("old.txt"), "old").unwrap();
+        let missing_new = root.join("missing.app");
+        assert!(replace_bundle_with_backup(&missing_new, &current).is_err());
+        assert_eq!(fs::read_to_string(current.join("old.txt")).unwrap(), "old");
+        assert!(no_backup_files(&root));
+
+        let new_bundle = root.join("new.app");
+        fs::create_dir_all(&new_bundle).unwrap();
+        fs::write(new_bundle.join("new.txt"), "new").unwrap();
+        replace_bundle_with_backup(&new_bundle, &current).unwrap();
+        assert_eq!(fs::read_to_string(current.join("new.txt")).unwrap(), "new");
+        assert!(!current.join("old.txt").exists());
+        assert!(no_backup_files(&root));
+        let _ = fs::remove_dir_all(&root);
     }
 }
