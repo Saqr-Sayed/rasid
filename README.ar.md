@@ -59,15 +59,6 @@ cd rasid
 
 إغلاق النافذة يخفي راصد إلى شريط النظام أو شريط القوائم؛ وعلى Linux تستمر الخدمة في جمع النشاط حتى بعد إغلاق الواجهة. تستخدم أيقونة شريط النظام StatusNotifierItem عبر D-Bus (على GNOME تحتاج إلى إضافة AppIndicator/KStatusNotifierItem لإظهارها)؛ وإذا لم يتوفر شريط نظام، فإن تشغيل `rasid-rune` مرة أخرى يعيد النافذة.
 
-| سطح المكتب | الواجهة الخلفية لتتبّع النوافذ |
-|---|---|
-| GNOME | إضافة GNOME Shell باسم `rasid@saqr` |
-| KDE Plasma (Wayland وX11) | سكربت KWin باسم `kwin-rasid` |
-| Hyprland | مقبس Hyprland (مع `hyprctl` كبديل) |
-| Sway | `$SWAYSOCK` عبر i3-ipc |
-| XFCE وCinnamon وMATE وPlasma/X11 | خاصية X11 ‏`_NET_ACTIVE_WINDOW` |
-| COSMIC | X11 عبر XWayland عند توفره، وإلا يتوقف تتبّع النوافذ |
-
 ### Windows 10/11
 
 تحتاج إلى Rust 1.99.1 وأدوات بناء C++ من MSVC (Visual Studio Build Tools مع حزمة Desktop development with C++).

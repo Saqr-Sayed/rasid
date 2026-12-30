@@ -59,15 +59,6 @@ Update an existing checkout with `./scripts/update.sh`. To build local AppImage 
 
 Closing the window hides Rasid to the tray/menu bar; on Linux the daemon keeps tracking even after you quit the UI. The tray icon uses StatusNotifierItem over D-Bus (GNOME needs an AppIndicator/KStatusNotifierItem extension to show it); if no tray host is available, launching `rasid-rune` again brings the window back.
 
-| Desktop | Window tracking backend |
-|---|---|
-| GNOME | GNOME Shell extension `rasid@saqr` |
-| KDE Plasma (Wayland and X11) | KWin script `kwin-rasid` |
-| Hyprland | Hyprland socket (`hyprctl` fallback) |
-| Sway | `$SWAYSOCK` / i3-ipc |
-| XFCE, Cinnamon, MATE, Plasma/X11 | X11 `_NET_ACTIVE_WINDOW` |
-| COSMIC | X11 via XWayland when available; otherwise idle |
-
 ### Windows 10/11
 
 You need Rust 1.99.1 and the MSVC C++ build tools (Visual Studio Build Tools with the Desktop development with C++ workload).
