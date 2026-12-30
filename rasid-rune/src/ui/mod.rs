@@ -58,6 +58,27 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 ),
         );
     }
+    if let Some(detail) = &s.update_error {
+        main = main.child(
+            row()
+                .key("update-error-banner")
+                .w_full()
+                .center_y()
+                .gap(8.0)
+                .fill(p.danger_soft)
+                .border(1.0, p.danger)
+                .radius(12.0)
+                .px(14.0)
+                .py(9.0)
+                .child(
+                    text(tf(lang, "update.failed", &[("detail", detail)]))
+                        .font(common::style(13.5, 700.0))
+                        .color(p.danger)
+                        .grow(1.0)
+                        .wrap(),
+                ),
+        );
+    }
 
     let mut alerts = s.active_warnings(lang);
     alerts.extend(s.active_banners(lang));
@@ -179,6 +200,12 @@ fn icon(kind: &str, color: rune::Color) -> El {
         "timeline" => Shape::new()
             .stroke_svg("M 9 2.4 A 6.6 6.6 0 1 1 8.9 2.4", 1.7, LineCap::Round, color)
             .stroke_svg("M 9 5.4 V 9.2 L 11.7 10.7", 1.7, LineCap::Round, color),
+        "update" => Shape::new().stroke_svg(
+            "M 9 2.8 V 11.4 M 5.4 7.9 L 9 11.5 L 12.6 7.9 M 3.2 14.6 H 14.8",
+            1.8,
+            LineCap::Round,
+            color,
+        ),
         _ => Shape::new()
             .stroke_svg("M 3 5 H 8.5 M 12 5 H 15 M 3 9 H 5 M 8.5 9 H 15 M 3 13 H 10.5 M 14 13 H 15", 1.7, LineCap::Round, color)
             .fill_svg("M 10.25 3.2 A 1.9 1.9 0 1 0 10.25 6.8 A 1.9 1.9 0 1 0 10.25 3.2 Z", color)
@@ -215,6 +242,49 @@ fn rail_button(
         .press_fill(p.border)
         .on_press(on_press)
         .child(icon(icon_kind, if active { p.accent } else { p.ink_muted }))
+}
+
+fn update_button(s: &State, p: Palette, lang: Lang) -> Option<El> {
+    let info = s.update.as_ref()?;
+    let label = if s.updating {
+        t(lang, "update.updating")
+    } else {
+        tf(lang, "update.available", &[("version", &info.version)])
+    };
+    let icon_color = if s.updating { p.ink_muted } else { p.accent };
+    let mut button = el()
+        .key("nav-update")
+        .role("button")
+        .label(label)
+        .size(42.0, 42.0)
+        .center()
+        .radius(12.0)
+        .fill(if s.updating {
+            p.surface_soft
+        } else {
+            p.accent.alpha(0.14)
+        })
+        .border(
+            1.0,
+            if s.updating {
+                p.border
+            } else {
+                p.accent.alpha(0.32)
+            },
+        )
+        .child(icon("update", icon_color));
+    if s.updating {
+        button = button.disabled(true).focusable(false);
+    } else {
+        button = button
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .hover_fill(p.accent.alpha(0.18))
+            .press_fill(p.border)
+            .on_press(|s: &mut State| s.start_update());
+    }
+    Some(button)
 }
 
 fn sidebar(s: &State, p: Palette, lang: Lang) -> El {
@@ -254,7 +324,11 @@ fn sidebar(s: &State, p: Palette, lang: Lang) -> El {
             move |s: &mut State| s.switch_view(view),
         ));
     }
-    rail = rail.child(el().grow(1.0)).child(rail_button(
+    rail = rail.child(el().grow(1.0));
+    if let Some(button) = update_button(s, p, lang) {
+        rail = rail.child(button);
+    }
+    rail = rail.child(rail_button(
         "nav-settings",
         "settings",
         t(lang, "settings.title"),

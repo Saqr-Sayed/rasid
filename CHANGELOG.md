@@ -4,6 +4,7 @@ All notable changes to Rasid, per release (tags `v1`, `v2`, …).
 
 ## Unreleased
 
+- In-app updates: when a newer GitHub release with a matching platform asset exists, an update button appears above Settings in the sidebar; pressing it downloads, installs, and relaunches Rasid for Linux tar/AppImage, Flatpak, Windows, and macOS (with a release tag/version guard in CI).
 - Adopt the native **Rune** desktop frontend with the "Rasid Nocturne" identity
   (Arabic RTL / English, light / dark / system themes, notifications,
   launch at login).

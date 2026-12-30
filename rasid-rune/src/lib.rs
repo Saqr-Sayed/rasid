@@ -6,6 +6,7 @@ pub mod dbus_client;
 pub mod i18n;
 pub mod logic;
 pub mod theme;
+pub mod updater;
 #[cfg(target_os = "linux")]
 mod linux_setup;
 mod tray;
@@ -127,6 +128,10 @@ pub struct State {
     pub expanded_id: Option<i64>,
     pub dismissed_banners: HashSet<String>,
     pub worker_tx: Option<UnboundedSender<WorkerMsg>>,
+    pub update: Option<updater::UpdateInfo>,
+    pub updating: bool,
+    pub update_error: Option<String>,
+    pub update_tx: Option<std::sync::mpsc::Sender<updater::UpdateInfo>>,
     pub logo_cache: Option<ImageCache>,
     pub logo_image: Option<Image>,
     // Settings form state.
@@ -186,6 +191,10 @@ impl Default for State {
             expanded_id: None,
             dismissed_banners: HashSet::new(),
             worker_tx: None,
+            update: None,
+            updating: false,
+            update_error: None,
+            update_tx: None,
             logo_cache: None,
             logo_image: None,
             settings_tab: SettingsTab::General,
@@ -228,6 +237,25 @@ impl Default for State {
 impl State {
     pub fn lang(&self) -> Lang {
         i18n::resolve_lang(&self.lang_setting)
+    }
+
+    pub fn start_update(&mut self) {
+        if self.updating {
+            return;
+        }
+        let Some(info) = self.update.clone() else {
+            return;
+        };
+        let Some(tx) = self.update_tx.clone() else {
+            self.update_error = Some("updater unavailable".into());
+            return;
+        };
+        self.update_error = None;
+        self.updating = true;
+        if tx.send(info).is_err() {
+            self.updating = false;
+            self.update_error = Some("updater unavailable".into());
+        }
     }
 
     pub fn query_spec(&self) -> QuerySpec {
@@ -868,8 +896,12 @@ pub fn app() -> App<State> {
         if let Some(theme) = theme {
             state.theme_setting = theme;
         }
+        state.update_error = updater::take_update_error();
         let tx = data::spawn_worker(handle.clone(), state.query_spec());
         state.worker_tx = Some(tx);
+        let (update_tx, update_rx) = std::sync::mpsc::channel();
+        state.update_tx = Some(update_tx);
+        updater::spawn(handle.clone(), update_rx);
         state
     })
 }
@@ -1409,6 +1441,64 @@ mod tests {
     }
 
     #[test]
+    fn insights_cards_show_shares_averages_and_mini_charts() {
+        let mut state = State::default();
+        scene_insights(&mut state);
+        let insights = state.snapshot.insights.clone().expect("insights seeded");
+        let mut rt = Runtime::new(
+            state,
+            ui::view,
+            (1400.0, 900.0),
+            Env { system_dark: false, scale: 1.0 },
+        );
+        rt.frame(0.0);
+        assert!(rt.duplicate_keys().is_empty());
+        let rect = |key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"))
+                .rect
+        };
+
+        for key in ["insight-delta", "insight-daily-average", "insight-prev-week"] {
+            assert!(rt.find(key).is_some(), "hero is missing {key}");
+        }
+        for key in ["insight-top-app", "insight-top-site", "insight-top-category"] {
+            let share = format!("{key}-share");
+            let track = format!("{key}-track");
+            let fill = format!("{key}-fill");
+            assert!(rt.find(&share).is_some(), "missing {share}");
+            assert!(
+                rect(&fill)[2] <= rect(&track)[2] + 1.0,
+                "{fill} should fit inside {track}"
+            );
+        }
+        if insights.top_app.is_some() && insights.week_total > 0 {
+            assert!(rect("insight-top-app-fill")[2] > 0.0);
+        }
+
+        assert!(rt.find("insight-active-days-dots").is_some());
+        assert!(rt.find("insight-peak-bars").is_some());
+        assert!(rt.find("insight-peak-bar-0").is_some());
+        assert!(rt.find("insight-peak-bar-23").is_some());
+        assert!(rt.find("insight-longest-track").is_some());
+        assert!(rt.find("insight-longest-fill").is_some());
+        assert!(rt.find("insight-night-share").is_some());
+        assert!(rt.find("insight-away-share").is_some());
+        assert!(rt.find("insight-night-track").is_some());
+        assert!(rt.find("insight-night-fill").is_some());
+
+        let compact_y = rect("insight-active-days")[1];
+        for key in ["insight-peak-hour", "insight-longest-block", "insight-switches"] {
+            assert!(
+                (rect(key)[1] - compact_y).abs() < 2.0,
+                "{key} should share the compact row"
+            );
+        }
+    }
+
+    #[test]
     fn analysis_uses_summary_and_western_percentages() {
         let mut state = State::default();
         scene_analysis(&mut state);
@@ -1894,6 +1984,40 @@ mod tests {
     }
 
     #[test]
+    fn settings_layout_keeps_sidebar_and_content_separated_at_min_size() {
+        let mut state = State::default();
+        scene_settings(&mut state);
+        let mut rt = Runtime::new(state, ui::view, (1100.0, 720.0), Env { system_dark: false, scale: 1.0 });
+        rt.frame(0.0);
+        let rect = |rt: &Runtime<State>, key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"))
+                .rect
+        };
+        let nav = rect(&rt, "settings-nav");
+        let body = rect(&rt, "settings-body");
+        assert!(nav[2] >= 180.0, "nav too narrow: {nav:?}");
+        assert!(body[0] + body[2] <= nav[0] + 0.5, "nav overlaps body: nav={nav:?} body={body:?}");
+        assert!(body[3] > 300.0, "body scroll area collapsed: {body:?}");
+        for (tab, panel) in [
+            ("general", "settings-general"),
+            ("data", "settings-data"),
+            ("goals", "settings-goals"),
+            ("categories", "settings-categories"),
+            ("lists", "settings-lists"),
+        ] {
+            click(&mut rt, &format!("settings-tab-{tab}"));
+            assert!(rt.find(panel).is_some(), "missing {panel}");
+            assert!(rt.duplicate_keys().is_empty(), "duplicate keys on {tab}: {:?}", rt.duplicate_keys());
+            let nav = rect(&rt, "settings-nav");
+            let body = rect(&rt, "settings-body");
+            assert!(body[0] + body[2] <= nav[0] + 0.5, "nav overlaps body on {tab}");
+        }
+    }
+
+    #[test]
     fn storage_error_banner_and_review_note_save_work() {
         let mut state = State::default();
         scene_overview(&mut state);
@@ -1913,6 +2037,111 @@ mod tests {
         click(&mut rt, "review-save");
         assert_eq!(rt.state.snapshot.review_note, "new weekly note");
         assert_eq!(rt.state.review_note_loaded, "new weekly note");
+    }
+
+    fn test_update_info() -> crate::updater::UpdateInfo {
+        crate::updater::UpdateInfo {
+            version: "v3".into(),
+            asset_name: "rasid-v3-linux-x86_64.tar.gz".into(),
+            download_url:
+                "https://github.com/Saqr-Sayed/rasid/releases/download/v3/rasid-v3-linux-x86_64.tar.gz"
+                    .into(),
+            kind: crate::updater::PackageKind::LinuxTar,
+        }
+    }
+
+    #[test]
+    fn update_button_hidden_without_update_and_above_settings_when_available() {
+        let mut state = State::default();
+        scene_overview(&mut state);
+        let mut rt = Runtime::new(
+            state,
+            ui::view,
+            (1100.0, 720.0),
+            Env { system_dark: false, scale: 1.0 },
+        );
+        rt.frame(0.0);
+        assert!(rt.find("nav-update").is_none());
+        assert!(rt.duplicate_keys().is_empty());
+
+        let mut state = State::default();
+        scene_overview(&mut state);
+        state.update = Some(test_update_info());
+        let mut rt = Runtime::new(
+            state,
+            ui::view,
+            (1100.0, 720.0),
+            Env { system_dark: false, scale: 1.0 },
+        );
+        rt.frame(0.0);
+        let (_, update_y) = rt.find("nav-update").expect("update button visible");
+        let (_, settings_y) = rt.find("nav-settings").expect("settings button visible");
+        assert!(update_y < settings_y);
+        assert!(rt.duplicate_keys().is_empty());
+    }
+
+    #[test]
+    fn clicking_update_sends_once_and_clears_error() {
+        let mut state = State::default();
+        scene_overview(&mut state);
+        let info = test_update_info();
+        let (tx, rx) = std::sync::mpsc::channel();
+        state.update = Some(info.clone());
+        state.update_tx = Some(tx);
+        state.update_error = Some("old".into());
+        let mut rt = Runtime::new(
+            state,
+            ui::view,
+            (1400.0, 900.0),
+            Env { system_dark: false, scale: 1.0 },
+        );
+        rt.frame(0.0);
+
+        click(&mut rt, "nav-update");
+        assert!(rt.state.updating);
+        assert!(rt.state.update_error.is_none());
+        assert_eq!(rx.try_recv().unwrap(), info);
+
+        click(&mut rt, "nav-update");
+        assert!(matches!(
+            rx.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        ));
+        assert!(rt.state.updating);
+    }
+
+    #[test]
+    fn update_send_failure_resets_updating_and_reports_error() {
+        let mut state = State::default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        drop(rx);
+        state.update = Some(test_update_info());
+        state.update_tx = Some(tx);
+        state.start_update();
+        assert!(!state.updating);
+        assert!(state.update_error.is_some());
+    }
+
+    #[test]
+    fn update_error_banner_renders_detail() {
+        let mut state = State::default();
+        scene_overview(&mut state);
+        state.update_error = Some("disk full".into());
+        let mut rt = Runtime::new(
+            state,
+            ui::view,
+            (1400.0, 900.0),
+            Env { system_dark: false, scale: 1.0 },
+        );
+        rt.frame(0.0);
+        assert!(rt.find("update-error-banner").is_some());
+        assert!(rt.duplicate_keys().is_empty());
+        assert!(i18n::tf(
+            crate::i18n::Lang::Ar,
+            "update.failed",
+            &[("detail", "disk full")]
+        )
+        .contains("disk full"));
     }
 }
 

@@ -99,4 +99,4 @@ cargo run -p rasid-rune
 
 ## الترخيص
 
-[MIT](LICENSE) © 2026 سيد صقر.
+[MIT](LICENSE) © 2026 السيد صقر.
