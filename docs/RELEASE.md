@@ -65,6 +65,13 @@ systemd user unit. On GNOME, log out and back in once to activate the extension
 limit window tracking on Hyprland/Sway; X11 and GNOME/KDE backends are the
 supported Flatpak targets.
 
+Flatpak builds are updated by Flatpak rather than the in-app updater: **Check
+now** still reports a newer release, but installation goes through
+`flatpak update --user com.saqr.rasid` (or your software center). Like the
+other Linux/Windows/macOS downloads, release assets are fetched over HTTPS from
+GitHub without cryptographic signature or checksum verification (see the
+shortcut note in `rasid-rune/src/updater.rs`).
+
 ### Build AppImage and Flatpak locally
 
 AppImage (uses `target/release` binaries, downloads pinned appimagetool 1.9.1):
