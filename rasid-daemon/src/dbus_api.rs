@@ -16,15 +16,28 @@ fn to_row(e: &LogEntry) -> Row {
 pub struct ActivityTracker {
     db: Arc<Db>,
     conn: Arc<Mutex<Option<zbus::Connection>>>,
+    runtime: tokio::runtime::Handle,
 }
 
 impl ActivityTracker {
     pub fn new(db: Arc<Db>) -> Self {
-        ActivityTracker { db, conn: Arc::new(Mutex::new(None)) }
+        ActivityTracker {
+            db,
+            conn: Arc::new(Mutex::new(None)),
+            runtime: tokio::runtime::Handle::current(),
+        }
     }
 
     pub fn set_connection(&self, conn: zbus::Connection) {
         *self.conn.lock().unwrap() = Some(conn);
+    }
+
+    fn blocking<F, R>(&self, f: F) -> tokio::task::JoinHandle<R>
+    where
+        F: FnOnce() -> R + Send + 'static,
+        R: Send + 'static,
+    {
+        self.runtime.spawn_blocking(f)
     }
 
     pub async fn emit_window_changed(&self, app_name: &str, window_title: &str, since: i64) -> zbus::Result<()> {
@@ -45,7 +58,7 @@ impl ActivityTracker {
     async fn backup_database(&self, to_path: &str) -> String {
         let db = self.db.clone();
         let to_path = to_path.to_string();
-        tokio::task::spawn_blocking(move || db.backup_to(&to_path).err().unwrap_or_default())
+        self.blocking(move || db.backup_to(&to_path).err().unwrap_or_default())
             .await
             .unwrap_or_else(|e| format!("backup task failed: {e}"))
     }
@@ -53,7 +66,7 @@ impl ActivityTracker {
     async fn export_csv(&self, from: i64, to: i64, path: &str) -> String {
         let db = self.db.clone();
         let path = path.to_string();
-        tokio::task::spawn_blocking(move || db.export_csv(from, to, &path).err().unwrap_or_default())
+        self.blocking(move || db.export_csv(from, to, &path).err().unwrap_or_default())
             .await
             .unwrap_or_else(|e| format!("export task failed: {e}"))
     }
@@ -61,7 +74,7 @@ impl ActivityTracker {
     async fn export_json(&self, from: i64, to: i64, path: &str) -> String {
         let db = self.db.clone();
         let path = path.to_string();
-        tokio::task::spawn_blocking(move || db.export_json(from, to, &path).err().unwrap_or_default())
+        self.blocking(move || db.export_json(from, to, &path).err().unwrap_or_default())
             .await
             .unwrap_or_else(|e| format!("export task failed: {e}"))
     }
@@ -69,7 +82,7 @@ impl ActivityTracker {
     async fn import_json(&self, path: &str) -> String {
         let db = self.db.clone();
         let path = path.to_string();
-        tokio::task::spawn_blocking(move || db.import_json(&path).err().unwrap_or_default())
+        self.blocking(move || db.import_json(&path).err().unwrap_or_default())
             .await
             .unwrap_or_else(|e| format!("import task failed: {e}"))
     }
@@ -77,19 +90,19 @@ impl ActivityTracker {
     async fn restore_database(&self, from_path: &str, confirmed: bool) -> String {
         let db = self.db.clone();
         let from_path = from_path.to_string();
-        tokio::task::spawn_blocking(move || db.restore_from(&from_path, confirmed).err().unwrap_or_default())
+        self.blocking(move || db.restore_from(&from_path, confirmed).err().unwrap_or_default())
             .await
             .unwrap_or_else(|e| format!("restore task failed: {e}"))
     }
 
     async fn prune_logs(&self, now: i64) -> u32 {
         let db = self.db.clone();
-        tokio::task::spawn_blocking(move || db.prune_logs(now) as u32).await.unwrap_or(0)
+        self.blocking(move || db.prune_logs(now) as u32).await.unwrap_or(0)
     }
 
     async fn get_status(&self) -> (bool, i64, String, String) {
         let db = self.db.clone();
-        tokio::task::spawn_blocking(move || {
+        self.blocking(move || {
             let (since, app, title) = db.get_status();
             (since > 0, since, app, title)
         })
@@ -99,12 +112,12 @@ impl ActivityTracker {
 
     async fn get_activity_revision(&self) -> i64 {
         let db = self.db.clone();
-        tokio::task::spawn_blocking(move || db.activity_revision()).await.unwrap_or(0)
+        self.blocking(move || db.activity_revision()).await.unwrap_or(0)
     }
 
     async fn get_summary_logs(&self, from: i64, to: i64) -> Vec<(String, String, String, String, i64, i64)> {
         let db = self.db.clone();
-        tokio::task::spawn_blocking(move || {
+        self.blocking(move || {
             db.get_summary_logs(from, to)
                 .into_iter()
                 .map(|l| (l.event_type, l.app_name, l.category, l.site, l.start_time, l.duration.unwrap_or(-1)))
@@ -116,7 +129,7 @@ impl ActivityTracker {
 
     async fn get_timeline(&self, from: i64, to: i64) -> Vec<Row> {
         let db = self.db.clone();
-        tokio::task::spawn_blocking(move || db.get_timeline(from, to).iter().map(to_row).collect())
+        self.blocking(move || db.get_timeline(from, to).iter().map(to_row).collect())
             .await
             .unwrap_or_default()
     }
@@ -124,7 +137,7 @@ impl ActivityTracker {
     async fn search(&self, query: &str) -> Vec<Row> {
         let db = self.db.clone();
         let query = query.to_string();
-        tokio::task::spawn_blocking(move || db.search(&query).iter().map(to_row).collect())
+        self.blocking(move || db.search(&query).iter().map(to_row).collect())
             .await
             .unwrap_or_default()
     }
@@ -132,19 +145,19 @@ impl ActivityTracker {
     async fn get_report(&self, from: i64, to: i64, group_by: &str) -> Vec<(String, i64)> {
         let db = self.db.clone();
         let group_by = group_by.to_string();
-        tokio::task::spawn_blocking(move || db.get_report(from, to, &group_by))
+        self.blocking(move || db.get_report(from, to, &group_by))
             .await
             .unwrap_or_default()
     }
 
     async fn get_series(&self, from: i64, to: i64) -> Vec<(String, String, i64)> {
         let db = self.db.clone();
-        tokio::task::spawn_blocking(move || db.get_series(from, to)).await.unwrap_or_default()
+        self.blocking(move || db.get_series(from, to)).await.unwrap_or_default()
     }
 
     async fn get_content(&self, from: i64, to: i64) -> Vec<(String, String, String, i64)> {
         let db = self.db.clone();
-        tokio::task::spawn_blocking(move || db.get_content(from, to)).await.unwrap_or_default()
+        self.blocking(move || db.get_content(from, to)).await.unwrap_or_default()
     }
 
     async fn get_limits(&self) -> Vec<(String, String, i64)> {
@@ -177,7 +190,7 @@ impl ActivityTracker {
 
     async fn get_category_rules(&self) -> Vec<(i64, String, String, String, i64, i64)> {
         let db = self.db.clone();
-        tokio::task::spawn_blocking(move || db.get_category_rules()).await.unwrap_or_default()
+        self.blocking(move || db.get_category_rules()).await.unwrap_or_default()
     }
 
     async fn set_category_rule(
@@ -222,12 +235,12 @@ impl ActivityTracker {
 
     async fn get_known_apps(&self) -> Vec<(String, String)> {
         let db = self.db.clone();
-        tokio::task::spawn_blocking(move || db.get_known_apps()).await.unwrap_or_default()
+        self.blocking(move || db.get_known_apps()).await.unwrap_or_default()
     }
 
     async fn get_known_sites(&self) -> Vec<(String, String)> {
         let db = self.db.clone();
-        tokio::task::spawn_blocking(move || db.get_known_sites()).await.unwrap_or_default()
+        self.blocking(move || db.get_known_sites()).await.unwrap_or_default()
     }
 
     async fn get_site_overrides(&self) -> Vec<(String, String)> {
@@ -388,5 +401,26 @@ mod tests {
             *cache.lock().unwrap(),
             ("org.kde.dolphin".to_string(), "Home".to_string())
         );
+    }
+
+    #[test]
+    fn blocking_helper_runs_on_captured_runtime_handle() {
+        let path = std::env::temp_dir().join(format!(
+            "rasid-dbus-handle-{}.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let tracker = rt.block_on(async { ActivityTracker::new(Arc::new(Db::open(&path))) });
+        let handle = std::thread::spawn(move || tracker.blocking(|| 7))
+            .join()
+            .unwrap();
+        assert_eq!(rt.block_on(handle).unwrap(), 7);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path.with_extension("db-wal"));
+        let _ = std::fs::remove_file(path.with_extension("db-shm"));
     }
 }
