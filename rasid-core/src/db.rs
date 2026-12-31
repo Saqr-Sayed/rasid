@@ -1534,6 +1534,40 @@ impl Db {
                 return Err(format!("restore file is missing table: {table}"));
             }
         }
+        let required_columns: &[(&str, &[&str])] = &[
+            ("activity_logs", &["id", "event_type", "app_name", "window_title", "start_time", "end_time",
+                "duration", "friendly_name", "site", "site_friendly", "category", "series", "episode",
+                "detail", "media_kind"]),
+            ("name_overrides", &["app_id", "friendly"]),
+            ("limits", &["target", "kind", "daily_minutes", "start_minute", "end_minute", "days_mask", "snooze_until"]),
+            ("goals", &["target", "kind", "weekly_minutes", "direction"]),
+            ("settings", &["key", "value"]),
+            ("custom_categories", &["id", "kind", "target", "display_name"]),
+            ("categories", &["id", "name", "slug", "color", "is_builtin", "is_deletable", "sort"]),
+            ("category_members", &["id", "category_id", "kind", "target"]),
+            ("ignored", &["kind", "target"]),
+            ("site_overrides", &["site", "friendly"]),
+            ("series_overrides", &["pattern", "name"]),
+            ("archived", &["kind", "target"]),
+            ("category_rules", &["id", "category", "field", "pattern", "is_regex", "priority"]),
+        ];
+        for (table, columns) in required_columns {
+            let mut stmt = check_conn
+                .prepare(&format!("PRAGMA table_info({table})"))
+                .map_err(|e| format!("cannot inspect restore file: {e}"))?;
+            let existing: std::collections::HashSet<String> = stmt
+                .query_map([], |r| r.get::<_, String>(1))
+                .map_err(|e| format!("cannot inspect restore file: {e}"))?
+                .filter_map(|r| r.ok())
+                .collect();
+            for column in *columns {
+                if !existing.contains(*column) {
+                    return Err(format!(
+                        "restore file is from an older Rasid version and is missing column {table}.{column}; export a fresh backup from the current version"
+                    ));
+                }
+            }
+        }
         drop(check_conn);
 
         let now_ms = SystemTime::now()
@@ -4109,6 +4143,33 @@ mod tests {
         }
         for path in [db_path, backup_path, export_path, other_path] {
             let _ = std::fs::remove_file(path);
+        }
+    }
+
+    #[test]
+    fn restore_rejects_older_schema_with_clear_error_and_keeps_data() {
+        let old_path = std::env::temp_dir().join(format!("rasid-old-schema-{}.db", std::process::id()));
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", old_path.display()));
+        }
+        drop(Db::open(&old_path));
+        {
+            let conn = rusqlite::Connection::open(&old_path).unwrap();
+            conn.execute_batch(
+                "DROP TRIGGER IF EXISTS trg_activity_logs_rev_insert;
+                 DROP TRIGGER IF EXISTS trg_activity_logs_rev_update;
+                 DROP TRIGGER IF EXISTS trg_activity_logs_rev_delete;
+                 ALTER TABLE activity_logs DROP COLUMN media_kind;"
+            ).unwrap();
+        }
+        let target = tmp_db("restore-old-target");
+        target.insert_log(&test_event("editor", "keep-me"), 1000).expect("insert log");
+        let err = target.restore_from(old_path.to_str().unwrap(), true).unwrap_err();
+        assert!(err.contains("older Rasid version"), "{err}");
+        assert!(err.contains("media_kind"), "{err}");
+        assert_eq!(target.get_timeline(0, 9999)[0].window_title, "keep-me");
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", old_path.display()));
         }
     }
 

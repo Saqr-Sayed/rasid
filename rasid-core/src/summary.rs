@@ -17,22 +17,44 @@ pub struct SummaryData {
     pub top_category: Option<String>,
 }
 
-/// Due when the local clock has reached 21:00 and nothing was sent for that day.
+fn local_midnight(date: chrono::NaiveDate) -> Option<i64> {
+    let naive = date.and_hms_opt(0, 0, 0)?;
+    Local
+        .from_local_datetime(&naive)
+        .earliest()
+        .map(|d| d.timestamp())
+}
+
+fn weekly_target_friday(now: chrono::DateTime<Local>) -> Option<chrono::NaiveDate> {
+    let date = now.date_naive();
+    match now.weekday() {
+        Weekday::Fri if now.hour() >= 21 => Some(date),
+        Weekday::Sat => Some(date - Duration::days(1)),
+        Weekday::Sun => Some(date - Duration::days(2)),
+        _ => None,
+    }
+}
+
+/// Due when the local clock has reached 21:00 and nothing was sent for that day/week.
+/// Weekly summaries fire on Friday evening and catch up on Saturday/Sunday.
 pub fn schedule_due(
     frequency: &str,
     now: chrono::DateTime<Local>,
     last_sent: &str,
 ) -> Option<SummaryPeriod> {
-    if now.hour() < 21 {
-        return None;
-    }
-    let today = now.format("%Y-%m-%d").to_string();
-    if last_sent == today {
-        return None;
-    }
     match frequency.trim() {
-        "daily" => Some(SummaryPeriod::Daily),
-        "weekly" if now.weekday() == Weekday::Fri => Some(SummaryPeriod::Weekly),
+        "daily" => {
+            if now.hour() < 21 {
+                return None;
+            }
+            let today = now.format("%Y-%m-%d").to_string();
+            (last_sent != today).then_some(SummaryPeriod::Daily)
+        }
+        "weekly" => {
+            let target = weekly_target_friday(now)?;
+            let key = target.format("%Y-%m-%d").to_string();
+            (last_sent != key).then_some(SummaryPeriod::Weekly)
+        }
         _ => None,
     }
 }
@@ -47,13 +69,26 @@ pub fn summary_range(period: SummaryPeriod, now: chrono::DateTime<Local>) -> (i6
             date - Duration::days(days_from_sat)
         }
     };
-    let naive = start.and_hms_opt(0, 0, 0).unwrap();
-    let from = Local
-        .from_local_datetime(&naive)
-        .single()
-        .map(|d| d.timestamp())
-        .unwrap_or(now.timestamp());
+    let from = local_midnight(start).unwrap_or_else(|| now.timestamp());
     (from, now.timestamp())
+}
+
+fn due_summary_range(period: SummaryPeriod, now: chrono::DateTime<Local>) -> (i64, i64) {
+    let (from, to) = summary_range(period, now);
+    if period == SummaryPeriod::Weekly {
+        if let Some(target) = weekly_target_friday(now) {
+            if target < now.date_naive() {
+                let week_start = target - Duration::days(6);
+                return (
+                    local_midnight(week_start).unwrap_or(from),
+                    local_midnight(target + Duration::days(1))
+                        .map(|midnight| midnight - 1)
+                        .unwrap_or(to),
+                );
+            }
+        }
+    }
+    (from, to)
 }
 
 fn duration(arabic: bool, secs: i64) -> String {
@@ -142,12 +177,31 @@ pub fn resolved_lang(db: &Db) -> &'static str {
     }
 }
 
-/// Check the schedule once and record `summary_last_sent` when a summary is due.
-pub fn check_summary(db: &Db, now: DateTime<Local>, lang: &str) -> Option<(String, String)> {
+fn last_sent_for(db: &Db, period: SummaryPeriod) -> String {
+    let key = match period {
+        SummaryPeriod::Daily => "summary_last_sent_daily",
+        SummaryPeriod::Weekly => "summary_last_sent_weekly",
+    };
+    db.get_setting(key)
+        .filter(|value| !value.is_empty())
+        .or_else(|| db.get_setting("summary_last_sent"))
+        .unwrap_or_default()
+}
+
+/// Check whether a summary is due without marking it sent.
+/// Callers must call [`mark_summary_sent`] after the notification succeeds.
+pub fn check_summary(
+    db: &Db,
+    now: DateTime<Local>,
+    lang: &str,
+) -> Option<(SummaryPeriod, String, String)> {
     let frequency = db.get_setting("summary_frequency").unwrap_or_default();
-    let last_sent = db.get_setting("summary_last_sent").unwrap_or_default();
-    let period = schedule_due(&frequency, now, &last_sent)?;
-    let (from, to) = summary_range(period, now);
+    let period = match frequency.trim() {
+        "daily" => schedule_due("daily", now, &last_sent_for(db, SummaryPeriod::Daily)),
+        "weekly" => schedule_due("weekly", now, &last_sent_for(db, SummaryPeriod::Weekly)),
+        _ => None,
+    }?;
+    let (from, to) = due_summary_range(period, now);
     let now_ts = now.timestamp();
     let data = SummaryData {
         period,
@@ -155,9 +209,26 @@ pub fn check_summary(db: &Db, now: DateTime<Local>, lang: &str) -> Option<(Strin
         top_app: db.get_report_at(from, to, "app", now_ts).into_iter().next().map(|(name, _)| name),
         top_category: db.get_report_at(from, to, "category", now_ts).into_iter().next().map(|(name, _)| name),
     };
-    let result = format_summary(&data, lang);
-    db.set_setting("summary_last_sent", &now.format("%Y-%m-%d").to_string());
-    Some(result)
+    let (title, body) = format_summary(&data, lang);
+    Some((period, title, body))
+}
+
+/// Record that a due summary was delivered so it is not sent again.
+pub fn mark_summary_sent(db: &Db, now: DateTime<Local>, period: SummaryPeriod) {
+    let (key, value) = match period {
+        SummaryPeriod::Daily => (
+            "summary_last_sent_daily",
+            now.format("%Y-%m-%d").to_string(),
+        ),
+        SummaryPeriod::Weekly => (
+            "summary_last_sent_weekly",
+            weekly_target_friday(now)
+                .unwrap_or_else(|| now.date_naive())
+                .format("%Y-%m-%d")
+                .to_string(),
+        ),
+    };
+    db.set_setting(key, &value);
 }
 
 #[cfg(test)]
@@ -184,6 +255,11 @@ mod tests {
         assert_eq!(schedule_due("weekly", dt(2026, 12, 24, 21, 0), ""), None);
         assert_eq!(schedule_due("weekly", dt(2026, 12, 25, 21, 0), ""), Some(SummaryPeriod::Weekly));
         assert_eq!(schedule_due("weekly", dt(2026, 12, 25, 21, 5), "2026-12-25"), None);
+        // Catch up on Saturday/Sunday when the app was closed on Friday evening.
+        assert_eq!(schedule_due("weekly", dt(2026, 12, 26, 10, 0), ""), Some(SummaryPeriod::Weekly));
+        assert_eq!(schedule_due("weekly", dt(2026, 12, 26, 10, 0), "2026-12-25"), None);
+        assert_eq!(schedule_due("weekly", dt(2026, 12, 27, 10, 0), "2026-12-25"), None);
+        assert_eq!(schedule_due("weekly", dt(2026, 12, 28, 21, 0), ""), None);
     }
 
     #[test]
@@ -221,19 +297,45 @@ mod tests {
     }
 
     #[test]
-    fn check_summary_fires_once_and_records_last_sent() {
+    fn check_summary_fires_only_after_marking_and_uses_period_keys() {
         let path = temp_db_path();
         let db = Db::open(&path);
         db.set_setting("summary_frequency", "daily");
         let now = dt(2026, 12, 28, 21, 0);
-        let (title, body) = check_summary(&db, now, "en").expect("summary due");
+        let (period, title, body) = check_summary(&db, now, "en").expect("summary due");
+        assert_eq!(period, SummaryPeriod::Daily);
         assert_eq!(title, "Rasid daily summary");
         assert!(body.contains("Top app: —"), "{body}");
+        assert!(db.get_setting("summary_last_sent_daily").is_none(),
+            "checking must not record delivery before notification succeeds");
+        assert!(check_summary(&db, now, "en").is_some(), "still due until marked");
+        mark_summary_sent(&db, now, period);
         assert_eq!(
-            db.get_setting("summary_last_sent").as_deref(),
+            db.get_setting("summary_last_sent_daily").as_deref(),
             Some("2026-12-28")
         );
         assert!(check_summary(&db, now, "en").is_none());
+        drop(db);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn weekly_summary_catches_up_on_saturday_for_friday_week() {
+        let path = temp_db_path();
+        let db = Db::open(&path);
+        db.set_setting("summary_frequency", "weekly");
+        let saturday = dt(2026, 12, 26, 10, 0);
+        let (period, title, _) = check_summary(&db, saturday, "en").expect("weekly due");
+        assert_eq!(period, SummaryPeriod::Weekly);
+        assert_eq!(title, "Rasid weekly summary");
+        mark_summary_sent(&db, saturday, period);
+        assert_eq!(
+            db.get_setting("summary_last_sent_weekly").as_deref(),
+            Some("2026-12-25"),
+            "keyed by the completed Friday"
+        );
+        assert!(check_summary(&db, saturday, "en").is_none());
+        assert!(check_summary(&db, dt(2026, 12, 27, 10, 0), "en").is_none());
         drop(db);
         let _ = std::fs::remove_file(&path);
     }

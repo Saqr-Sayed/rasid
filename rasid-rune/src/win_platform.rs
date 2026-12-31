@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use chrono::Local;
 use rasid_core::db::Db;
-use rasid_core::summary::{check_summary, resolved_lang};
+use rasid_core::summary::{check_summary, mark_summary_sent, resolved_lang};
 use rasid_core::tracker::{run_tracker_loop, MediaMeta, SysEvents, WindowSource};
 use rasid_core::unix_now;
 use rasid_core::watcher::spawn_file_watcher;
@@ -81,12 +81,14 @@ fn spawn_summary_scheduler(db: Arc<Db>) {
     let worker = std::thread::Builder::new()
         .name("rasid-summary".into())
         .spawn(move || loop {
-            if let Some((title, body)) = check_summary(&db, Local::now(), resolved_lang(&db)) {
+            let now = Local::now();
+            if let Some((period, title, body)) = check_summary(&db, now, resolved_lang(&db)) {
                 let notification = Notification::new("summary", title)
                     .body(body)
                     .group("summary")
                     .sound(true);
                 rune_notify::post(&notification);
+                mark_summary_sent(&db, now, period);
             }
             std::thread::sleep(Duration::from_secs(30));
         });

@@ -144,9 +144,14 @@ pub fn page(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
         Period::Week => (s.week_offset < 7, s.week_offset > 0),
         _ => (true, true),
     };
+    let day_label = if dates::start_of_day(s.snapshot.now) == s.selected_day {
+        t(lang, "overview.today")
+    } else {
+        day_title(s, lang)
+    };
     let (card1_label, card1_avg_label, card2_label, card2_avg_label) = match s.period {
         Period::Day => (
-            t(lang, "overview.today"),
+            day_label,
             t(lang, "overview.avgDayLabel"),
             week_title(s, lang),
             t(lang, "overview.avgWeekLabel"),

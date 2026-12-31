@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Local};
 use rasid_core::db::Db;
-use rasid_core::summary::{check_summary, resolved_lang};
+use rasid_core::summary::{check_summary, mark_summary_sent, resolved_lang};
 
 fn notify(title: &str, body: &str) -> Result<(), String> {
     let conn = zbus::blocking::Connection::session().map_err(|e| e.to_string())?;
@@ -37,15 +37,21 @@ fn notify(title: &str, body: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Check the schedule once; returns true when a summary notification was attempted.
+/// Check the schedule once; marks delivered only after the notification succeeds.
 pub fn check_and_send(db: &Db, now: DateTime<Local>) -> bool {
-    let Some((title, body)) = check_summary(db, now, resolved_lang(db)) else {
+    let Some((period, title, body)) = check_summary(db, now, resolved_lang(db)) else {
         return false;
     };
-    if let Err(err) = notify(&title, &body) {
-        eprintln!("rasid-summary: notification failed: {err}");
+    match notify(&title, &body) {
+        Ok(()) => {
+            mark_summary_sent(db, now, period);
+            true
+        }
+        Err(err) => {
+            eprintln!("rasid-summary: notification failed: {err}");
+            false
+        }
     }
-    true
 }
 
 pub fn spawn_scheduler(db: Arc<Db>) {

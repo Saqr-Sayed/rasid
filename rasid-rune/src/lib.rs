@@ -306,7 +306,13 @@ impl State {
 
     /// Apply worker data; returns true only when the view must redraw.
     pub fn apply_snapshot(&mut self, snap: Snapshot) -> bool {
-        let changed = self.loading || !self.snapshot.same_visible_data(&snap);
+        let mut changed = self.loading || !self.snapshot.same_visible_data(&snap);
+        let old_today = dates::start_of_day(self.snapshot.now);
+        let new_today = dates::start_of_day(snap.now);
+        let follow_today = self.period == Period::Day
+            && self.week_offset == 0
+            && self.selected_day == old_today
+            && new_today != old_today;
         self.lang_setting = snap.lang_setting.clone();
         self.theme_setting = snap.theme_setting.clone();
         if snap.review_note != self.review_note_loaded {
@@ -315,6 +321,11 @@ impl State {
         }
         self.snapshot = snap;
         self.loading = false;
+        if follow_today {
+            self.selected_day = new_today;
+            self.refresh();
+            changed = true;
+        }
         changed
     }
 
@@ -1160,6 +1171,34 @@ mod tests {
         s.switch_view(View::Settings);
         assert!(!s.query_spec().analysis_open);
         assert!(s.query_spec().settings_open);
+    }
+
+    #[test]
+    fn midnight_rollover_follows_today_unless_viewing_history() {
+        let mut s = State::default();
+        s.period = Period::Day;
+        s.week_offset = 0;
+        let base = data::demo_snapshot(false, View::Overview, Period::Day, GroupBy::Category);
+        let today = dates::start_of_day(now_secs());
+        s.snapshot = base.clone();
+        s.snapshot.now = today + 3600;
+        s.selected_day = today;
+        let mut next = base;
+        let tomorrow = dates::start_of_day(today + 36 * 3600);
+        next.now = tomorrow + 60;
+        assert!(s.apply_snapshot(next.clone()));
+        assert_eq!(s.selected_day, tomorrow, "today follows the new day");
+        let _ = s.apply_snapshot(next.clone());
+        assert_eq!(s.selected_day, tomorrow);
+
+        let mut history = State::default();
+        history.period = Period::Day;
+        history.week_offset = 0;
+        history.snapshot = s.snapshot.clone();
+        history.selected_day = today - 86_400;
+        let kept = history.selected_day;
+        let _ = history.apply_snapshot(next);
+        assert_eq!(history.selected_day, kept, "browsing an old day must not jump");
     }
 
     #[test]
