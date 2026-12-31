@@ -22,6 +22,8 @@ jobs:
         run: cargo clippy --workspace --all-targets
       - name: Tests
         run: cargo test --workspace --no-fail-fast
+      - name: Performance test (release)
+        run: cargo test --release -p rasid-rune --lib data::tests::startup_snapshot_fetch_on_100k_rows_under_budget -- --exact --nocapture
 
   windows-test:
     runs-on: windows-latest

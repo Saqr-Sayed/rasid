@@ -54,55 +54,6 @@ fn parse(src: &str) -> HashMap<String, String> {
 
 /// Localized string; unknown keys return the key unchanged.
 pub fn t(lang: Lang, key: &str) -> String {
-    match key {
-        "app.banner.dismiss" => return if lang == Lang::Ar { "إخفاء" } else { "Dismiss" }.to_string(),
-        "app.viewAll" => return if lang == Lang::Ar { "عرض الكل" } else { "View all" }.to_string(),
-        "timeline.now" => return if lang == Lang::Ar { "الآن" } else { "Now" }.to_string(),
-        "settings.startup.label" => {
-            return if lang == Lang::Ar { "التشغيل عند تسجيل الدخول" } else { "Launch at login" }.to_string()
-        }
-        "settings.startup.hint" => {
-            return if lang == Lang::Ar {
-                "تشغيل راصد تلقائياً عند تسجيل الدخول"
-            } else {
-                "Start Rasid automatically when you sign in"
-            }
-            .to_string()
-        }
-        "app.tagline.overview" => {
-            return if lang == Lang::Ar { "نظرة سريعة على إيقاعك" } else { "A quick look at your rhythm" }.to_string()
-        }
-        "app.tagline.analysis" => {
-            return if lang == Lang::Ar { "أين يذهب وقتك؟" } else { "Where your time goes" }.to_string()
-        }
-        "app.tagline.timeline" => {
-            return if lang == Lang::Ar { "سجل نشاطك لحظة بلحظة" } else { "Your activity, moment by moment" }.to_string()
-        }
-        "overview.breakdown" => {
-            return if lang == Lang::Ar { "توزيع الوقت" } else { "Time breakdown" }.to_string()
-        }
-        "overview.topApps" => {
-            return if lang == Lang::Ar { "أكثر التطبيقات" } else { "Top apps" }.to_string()
-        }
-        "overview.vsAverage" => {
-            return if lang == Lang::Ar { "عن المتوسط" } else { "vs average" }.to_string()
-        }
-        "category.social-media" => {
-            return if lang == Lang::Ar { "سوشيال ميديا" } else { "Social media" }.to_string()
-        }
-        "category.listening" => {
-            return if lang == Lang::Ar { "استماع" } else { "Listening" }.to_string()
-        }
-        "setup.gnome_relogin" => {
-            return if lang == Lang::Ar {
-                "أُضيفت إضافة GNOME. سجّل الخروج ثم الدخول مجدداً لتفعيل تتبّع النوافذ."
-            } else {
-                "The GNOME extension is installed. Log out and sign back in to activate window tracking."
-            }
-            .to_string()
-        }
-        _ => {}
-    }
     table(lang).get(key).cloned().unwrap_or_else(|| key.to_string())
 }
 

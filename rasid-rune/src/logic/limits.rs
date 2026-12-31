@@ -87,7 +87,13 @@ pub fn normalize_target(kind: &str, target: &str) -> String {
 fn schedule_window(rule: &LimitRule) -> (i64, i64) {
     let sm = rule.start_minute.clamp(0, 1440);
     let em = rule.end_minute.clamp(0, 1440);
-    if em > sm { (sm, em) } else { (sm, em + 1440) }
+    if em > sm {
+        (sm, em)
+    } else if em < sm {
+        (sm, em + 1440)
+    } else {
+        (0, 0)
+    }
 }
 
 fn log_matches(rule: &LimitRule, l: &DayLog) -> bool {
@@ -537,6 +543,18 @@ mod tests {
         today.start_time = ts(2026, 10, 12, 10, 0);
         let streaks = limit_streaks(&[today.clone(), yesterday], &limits, week_start, now);
         assert_eq!(streaks[0].streak, 2);
+    }
+
+    #[test]
+    fn zero_length_schedule_is_inactive() {
+        let mut rule = rule("firefox", "app", 60);
+        rule.start_minute = 10 * 60;
+        rule.end_minute = 10 * 60;
+        let now = ts(2026, 10, 10, 12, 0);
+        let mut l = log("firefox", "تصفح", 3 * 3600);
+        l.start_time = ts(2026, 10, 10, 8, 0);
+        assert!(evaluate_limits(&[l.clone()], &[rule.clone()], now).is_empty());
+        assert!(limit_warnings(&[l], &[rule], now).is_empty());
     }
 
     #[test]

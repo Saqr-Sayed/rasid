@@ -421,5 +421,19 @@
   "settings.update.hint": "No automatic checks. Contact GitHub only when you ask.",
   "settings.update.check": "Check now",
   "settings.update.checking": "Checking…",
-  "settings.update.upToDate": "Rasid is up to date"
+  "settings.update.upToDate": "Rasid is up to date",
+  "app.banner.dismiss": "Dismiss",
+  "app.viewAll": "View all",
+  "timeline.now": "Now",
+  "settings.startup.label": "Launch at login",
+  "settings.startup.hint": "Start Rasid automatically when you sign in",
+  "app.tagline.overview": "A quick look at your rhythm",
+  "app.tagline.analysis": "Where your time goes",
+  "app.tagline.timeline": "Your activity, moment by moment",
+  "overview.breakdown": "Time breakdown",
+  "overview.topApps": "Top apps",
+  "overview.vsAverage": "vs average",
+  "category.social-media": "Social media",
+  "category.listening": "Listening",
+  "setup.gnome_relogin": "The GNOME extension is installed. Log out and sign back in to activate window tracking."
 }

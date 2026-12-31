@@ -107,12 +107,16 @@ async fn main() {
 
     let btime = boot_time();
     let last_boot = db.get_setting("last_boot").unwrap_or_default();
-    if last_boot != btime.to_string() {
-        if btime > 0 {
+    if btime > 0 {
+        if last_boot != btime.to_string() {
             let _ = db.insert_system_event("boot", "", btime, Some(btime));
+            let _ = db.insert_system_event("login", "", unix_now(), Some(unix_now()));
+            db.set_setting("last_boot", &btime.to_string());
         }
+    } else if last_boot.is_empty() {
+        // Unknown boot time: record one login without persisting "0" as a fake boot id.
         let _ = db.insert_system_event("login", "", unix_now(), Some(unix_now()));
-        db.set_setting("last_boot", &btime.to_string());
+        db.set_setting("last_boot", "unknown");
     }
 
     let shutdown = Arc::new(AtomicBool::new(false));

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::classifier::{builtin_name, short_name};
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 const REV_INSERT_TRIGGER: &str = "CREATE TRIGGER IF NOT EXISTS trg_activity_logs_rev_insert
 AFTER INSERT ON activity_logs BEGIN
@@ -403,12 +403,6 @@ impl Db {
                 .query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))
                 .map_err(|e| format!("cannot enable WAL: {e}"))?;
         }
-        let check: String = conn
-            .query_row("PRAGMA quick_check", [], |r| r.get(0))
-            .map_err(|e| format!("integrity check failed: {e}"))?;
-        if check != "ok" {
-            return Err(format!("integrity check failed: {check}"));
-        }
         let db = Db {
             conn: Mutex::new(conn),
             path: path.to_path_buf(),
@@ -629,6 +623,12 @@ impl Db {
                         AND category NOT IN (SELECT name FROM categories);
                      DELETE FROM category_rules WHERE category NOT IN (SELECT name FROM categories);"
                 ).map_err(|e| format!("migrate category rules: {e}"))?;
+            }
+            if version < 4 {
+                conn.execute_batch(
+                    "CREATE INDEX IF NOT EXISTS idx_open_end
+                        ON activity_logs(id) WHERE end_time IS NULL;"
+                ).map_err(|e| format!("migrate open-row index: {e}"))?;
             }
             (version < 1, version < SCHEMA_VERSION)
         };

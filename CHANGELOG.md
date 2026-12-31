@@ -45,7 +45,7 @@ All notable changes to Rasid, per release (tags `v1`, `v2`, …).
 - Accessibility and performance polish: full keyboard shortcuts with hints,
   AT-SPI/Orca verification on GNOME 51 (`scripts/atspi-smoke.py`),
   high-contrast theme with tested WCAG ratios, Arabic CLDR plurals and
-  Arabic-Indic digits, incremental Insights caching by activity revision,
+  Western digits across locales, incremental Insights caching by activity revision,
   virtualized Insights activity lists, and a 100k-row startup snapshot budget
   under 200 ms.
 

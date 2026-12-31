@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::db::Db;
 use crate::tracker::unix_now;
@@ -17,7 +17,7 @@ fn usable(p: &Path) -> bool {
 fn parent_dir(path: &str) -> &str {
     path.rsplit_once(['/', '\\'])
         .map(|(d, _)| d)
-        .unwrap_or(path)
+        .unwrap_or("")
 }
 
 fn rel_path(home: &Path, p: &Path) -> String {
@@ -61,6 +61,14 @@ pub fn spawn_file_watcher(db: Arc<Db>, dirs: Vec<PathBuf>) {
                     continue;
                 }
             };
+            let batch_wall = SystemTime::now();
+            let event_ts = events
+                .iter()
+                .filter_map(|ev| batch_wall.checked_sub(ev.time.elapsed()))
+                .filter_map(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64)
+                .min()
+                .unwrap_or_else(unix_now);
             let mut by_kind: std::collections::HashMap<&'static str, Vec<String>> =
                 std::collections::HashMap::new();
             for ev in events {
@@ -83,17 +91,17 @@ pub fn spawn_file_watcher(db: Arc<Db>, dirs: Vec<PathBuf>) {
             if by_kind.is_empty() {
                 continue;
             }
-            let now = unix_now();
             for (kind, paths) in by_kind {
                 let title = match paths.len() {
                     1 => paths[0].clone(),
                     2 if kind == "file_renamed" => format!("{} -> {}", paths[0], paths[1]),
                     n => {
                         let dir = parent_dir(&paths[0]);
+                        let dir = if dir.is_empty() { "." } else { dir };
                         format!("{n} files in {dir}")
                     }
                 };
-                let _ = db.insert_system_event(kind, &title, now, Some(now));
+                let _ = db.insert_system_event(kind, &title, event_ts, Some(event_ts));
             }
         }
     });
@@ -107,6 +115,6 @@ mod tests {
     fn parent_dir_handles_posix_and_windows_separators() {
         assert_eq!(parent_dir("Documents/a.txt"), "Documents");
         assert_eq!(parent_dir("Documents\\a.txt"), "Documents");
-        assert_eq!(parent_dir("a.txt"), "a.txt");
+        assert_eq!(parent_dir("a.txt"), "");
     }
 }

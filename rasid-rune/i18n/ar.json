@@ -421,5 +421,19 @@
   "settings.update.hint": "لا تحقق تلقائي. يتصل بـ GitHub فقط عندما تطلب ذلك.",
   "settings.update.check": "تحقق الآن",
   "settings.update.checking": "جارٍ التحقق…",
-  "settings.update.upToDate": "راصد محدّث"
+  "settings.update.upToDate": "راصد محدّث",
+  "app.banner.dismiss": "إخفاء",
+  "app.viewAll": "عرض الكل",
+  "timeline.now": "الآن",
+  "settings.startup.label": "التشغيل عند تسجيل الدخول",
+  "settings.startup.hint": "تشغيل راصد تلقائياً عند تسجيل الدخول",
+  "app.tagline.overview": "نظرة سريعة على إيقاعك",
+  "app.tagline.analysis": "أين يذهب وقتك؟",
+  "app.tagline.timeline": "سجل نشاطك لحظة بلحظة",
+  "overview.breakdown": "توزيع الوقت",
+  "overview.topApps": "أكثر التطبيقات",
+  "overview.vsAverage": "عن المتوسط",
+  "category.social-media": "سوشيال ميديا",
+  "category.listening": "استماع",
+  "setup.gnome_relogin": "أُضيفت إضافة GNOME. سجّل الخروج ثم الدخول مجدداً لتفعيل تتبّع النوافذ."
 }

@@ -1205,6 +1205,7 @@ mod tests {
 
     #[test]
     fn navigation_and_period_changes_update_state() {
+        use chrono::TimeZone;
         let mut s = State::default();
         scene_overview(&mut s);
         s.select_period(Period::Week);
@@ -1213,6 +1214,7 @@ mod tests {
         assert_eq!(s.week_offset, 1);
         s.nav_next();
         assert_eq!(s.week_offset, 0);
+        s.selected_day = chrono::Local.with_ymd_and_hms(2026, 10, 15, 0, 0, 0).unwrap().timestamp();
         let s0 = s.selected_day;
         s.select_period(Period::Month);
         s.nav_prev();
