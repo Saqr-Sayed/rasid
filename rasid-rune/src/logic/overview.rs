@@ -9,7 +9,7 @@ use std::collections::HashSet;
 
 use chrono::{Datelike, Local, NaiveDate, TimeZone};
 
-use super::dates::{day_range, dow, dow_of_date, midnight_ts, month_range};
+use super::dates::{add_days, date_of, day_range, dow, dow_of_date, midnight_ts, month_range};
 use super::format::{event_duration, event_overlap};
 use super::limits::{day_overage, DayLog, LimitRule};
 
@@ -48,22 +48,23 @@ pub fn same_dow_sum(logs: &[MiniLog], target: NaiveDate, now_sec: i64) -> i64 {
             continue;
         }
         let end = l.start_time.saturating_add(dur);
-        let mut day = super::dates::start_of_day(l.start_time);
-        while day < end {
-            let date = Local
-                .timestamp_opt(day, 0)
-                .single()
-                .map(|dt| dt.date_naive());
-            if date.map(|d| dow_of_date(d) == wd).unwrap_or(false) {
+        let mut date = date_of(l.start_time);
+        loop {
+            let day_start = midnight_ts(date);
+            if day_start >= end {
+                break;
+            }
+            if dow_of_date(date) == wd {
+                let (_, day_end) = day_range(day_start);
                 total += event_overlap(
                     l.start_time,
                     l.duration,
                     now_sec,
-                    day,
-                    day.saturating_add(86_399),
+                    day_start,
+                    day_end,
                 );
             }
-            day = day.saturating_add(86_400);
+            date += chrono::Duration::days(1);
         }
     }
     total
@@ -158,25 +159,22 @@ fn range_total(logs: &[DayLog], from: i64, to: i64, now_sec: i64) -> i64 {
 /// Day total from the year-wide logs (mirrors `dayTotal`, which filters
 /// `yearLogs` by calendar day).
 fn day_total_on(logs: &[DayLog], midnight: i64, now_sec: i64) -> i64 {
-    range_total(logs, midnight, midnight + 86400 - 1, now_sec)
+    let (from, to) = day_range(midnight);
+    range_total(logs, from, to, now_sec)
 }
 
-/// Day-scoped logs for overage math, clipped to `[midnight, midnight+86400)`.
+/// Day-scoped logs for overage math, clipped to the local calendar day.
 fn logs_of_day(logs: &[DayLog], midnight: i64, now_sec: i64) -> Vec<DayLog> {
+    let day_end_excl = add_days(midnight, 1);
+    let (from, to) = day_range(midnight);
     logs.iter()
         .filter_map(|l| {
-            let overlap = event_overlap(
-                l.start_time,
-                l.duration,
-                now_sec,
-                midnight,
-                midnight + 86400 - 1,
-            );
-            if overlap <= 0 && l.start_time < midnight || l.start_time >= midnight + 86400 {
+            let overlap = event_overlap(l.start_time, l.duration, now_sec, from, to);
+            if overlap <= 0 && (l.start_time < from || l.start_time >= day_end_excl) {
                 return None;
             }
             let mut row = l.clone();
-            row.start_time = l.start_time.max(midnight);
+            row.start_time = l.start_time.max(from);
             row.duration = Some(overlap);
             Some(row)
         })
@@ -208,15 +206,11 @@ pub fn compute_overview(
     now_sec: i64,
 ) -> ComputedOverview {
     let day_total_of = |mid: i64| day_total_on(year_logs, mid, now_sec);
-    let selected_total = range_total(
-        day_logs,
-        selected_midnight,
-        selected_midnight + 86400 - 1,
-        now_sec,
-    );
+    let (sel_from, sel_to) = day_range(selected_midnight);
+    let selected_total = range_total(day_logs, sel_from, sel_to, now_sec);
     let (week_from, week_to) = match (days.first(), days.last()) {
-        (Some(&a), Some(&b)) => (a, b + 86400 - 1),
-        _ => (selected_midnight, selected_midnight + 86400 - 1),
+        (Some(&a), Some(&b)) => (day_range(a).0, day_range(b).1),
+        _ => (sel_from, sel_to),
     };
     let week_total = range_total(week_logs, week_from, week_to, now_sec);
     let selected_year = year_of(selected_midnight);
@@ -224,8 +218,8 @@ pub fn compute_overview(
         NaiveDate::from_ymd_opt(selected_year, 1, 1).unwrap_or_else(|| NaiveDate::from_ymd_opt(1970, 1, 1).unwrap()),
     );
     let year_to = midnight_ts(
-        NaiveDate::from_ymd_opt(selected_year, 12, 31).unwrap_or_else(|| NaiveDate::from_ymd_opt(1970, 12, 31).unwrap()),
-    ) + 86400 - 1;
+        NaiveDate::from_ymd_opt(selected_year + 1, 1, 1).unwrap_or_else(|| NaiveDate::from_ymd_opt(1971, 1, 1).unwrap()),
+    ) - 1;
     let year_total = range_total(year_logs, year_from, year_to, now_sec);
     let (sel_m_from, sel_m_to) = month_range(selected_midnight);
     let sel_month_total = range_total(year_logs, sel_m_from, sel_m_to, now_sec);

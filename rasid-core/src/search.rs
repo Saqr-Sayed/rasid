@@ -18,9 +18,17 @@ pub struct SearchQuery {
 fn local_midnight(date: chrono::NaiveDate) -> i64 {
     Local
         .from_local_datetime(&date.and_hms_opt(0, 0, 0).unwrap())
-        .single()
+        .earliest()
         .map(|dt| dt.timestamp())
         .unwrap_or(0)
+}
+
+fn local_time(date: chrono::NaiveDate, hour: u32, minute: u32) -> i64 {
+    Local
+        .from_local_datetime(&date.and_hms_opt(hour, minute, 0).unwrap())
+        .earliest()
+        .map(|dt| dt.timestamp())
+        .unwrap_or_else(|| local_midnight(date) + (hour as i64) * 3600 + (minute as i64) * 60)
 }
 
 fn weekday_from_saturday(date: chrono::NaiveDate) -> i64 {
@@ -67,11 +75,15 @@ pub fn parse_at(query: &str, now: i64) -> SearchQuery {
         .single()
         .unwrap_or_else(|| Local.timestamp_opt(0, 0).unwrap());
     let today = now_dt.date_naive();
+    let yesterday = today - Duration::days(1);
     let today_mid = local_midnight(today);
-    let yesterday_mid = local_midnight(today - Duration::days(1));
+    let yesterday_mid = local_midnight(yesterday);
     let day_start = weekday_from_saturday(today);
     let week_start_date = today - Duration::days(day_start);
     let week_start = local_midnight(week_start_date);
+    let prev_week_start = local_midnight(week_start_date - Duration::days(7));
+    let last_night_from = local_time(yesterday, 18, 0);
+    let last_night_to = local_time(today, 6, 0);
 
     let mut lower = query.to_lowercase();
     let phrases: &[(&str, i64, i64)] = &[
@@ -82,22 +94,22 @@ pub fn parse_at(query: &str, now: i64) -> SearchQuery {
         ),
         (
             "الليلة الماضية",
-            yesterday_mid + 18 * 3600,
-            today_mid + 6 * 3600,
+            last_night_from,
+            last_night_to,
         ),
         (
             "last night",
-            yesterday_mid + 18 * 3600,
-            today_mid + 6 * 3600,
+            last_night_from,
+            last_night_to,
         ),
         (
             "last week",
-            week_start - 7 * 86400,
+            prev_week_start,
             week_start - 1,
         ),
         (
             "الأسبوع الماضي",
-            week_start - 7 * 86400,
+            prev_week_start,
             week_start - 1,
         ),
         (
@@ -206,6 +218,17 @@ mod tests {
         let q = parse_at("today dashboard", now);
         assert_eq!(q.from, Some(ts(2026, 10, 12, 0, 0)));
         assert_eq!(q.text, "dashboard");
+    }
+
+    #[test]
+    fn night_and_week_ranges_follow_local_clock_across_dst() {
+        let now = ts(2026, 3, 8, 12, 0);
+        let night = parse_at("last night", now);
+        assert_eq!(night.from, Some(ts(2026, 3, 7, 18, 0)));
+        assert_eq!(night.to, Some(ts(2026, 3, 8, 6, 0)));
+        let week = parse_at("last week", ts(2026, 3, 16, 12, 0));
+        assert_eq!(week.from, Some(ts(2026, 3, 7, 0, 0)));
+        assert_eq!(week.to, Some(ts(2026, 3, 13, 23, 59) + 59));
     }
 
     #[test]

@@ -112,9 +112,8 @@ fn overlap_with_schedule(start: i64, end: i64, rule: &LimitRule) -> i64 {
     let mut total = 0i64;
     while day <= last {
         if rule.applies_dow(dates::dow_of_date(day)) {
-            let day_mid = dates::midnight_ts(day);
-            let ws = day_mid + sm * 60;
-            let we = day_mid + em * 60;
+            let ws = dates::local_minutes(day, sm);
+            let we = dates::local_minutes(day, em);
             total += (end.min(we) - start.max(ws)).max(0);
         }
         day += Duration::days(1);
@@ -192,9 +191,10 @@ fn schedule_segments(start: i64, end: i64, rule: &LimitRule) -> Vec<(i64, i64)> 
     let mut out = Vec::new();
     while day <= last {
         if rule.applies_dow(dates::dow_of_date(day)) {
-            let day_mid = dates::midnight_ts(day);
-            let s = start.max(day_mid + sm * 60);
-            let e = end.min(day_mid + em * 60);
+            let ws = dates::local_minutes(day, sm);
+            let we = dates::local_minutes(day, em);
+            let s = start.max(ws);
+            let e = end.min(we);
             if e > s {
                 out.push((s, e));
             }

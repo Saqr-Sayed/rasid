@@ -48,6 +48,22 @@ pub(crate) fn add_days(ts: i64, days: i64) -> i64 {
     midnight_ts(date_of(ts) + chrono::Duration::days(days))
 }
 
+/// Local wall-clock timestamp for `minutes` after midnight on `date`.
+/// Handles DST offsets and day overflow (e.g. `1440` → next midnight).
+pub(crate) fn local_minutes(date: NaiveDate, minutes: i64) -> i64 {
+    let day_offset = minutes.div_euclid(1440);
+    let minute = minutes.rem_euclid(1440);
+    let target = date + chrono::Duration::days(day_offset);
+    let naive = target
+        .and_hms_opt((minute / 60) as u32, (minute % 60) as u32, 0)
+        .expect("minute of day is valid");
+    naive
+        .and_local_timezone(Local)
+        .earliest()
+        .map(|dt| dt.timestamp())
+        .unwrap_or_else(|| midnight_ts(target) + minute * 60)
+}
+
 /// Fixed Saturday→Friday week: `offset=0` is the current week, 1 the previous, etc.
 /// Returns 7 local-midnight Unix timestamps.
 pub fn days_of_week(offset: i64) -> Vec<i64> {

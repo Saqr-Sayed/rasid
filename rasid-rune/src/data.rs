@@ -740,7 +740,8 @@ pub async fn fetch_snapshot(
                 client.get_timeline(d_from, d_to),
                 async {
                     if need_today_extra {
-                        client.get_timeline(today_mid, today_mid + 86400).await
+                        let today_end = dates::add_days(today_mid, 1) - 1;
+                        client.get_timeline(today_mid, today_end).await
                     } else {
                         Vec::new()
                     }
@@ -865,7 +866,7 @@ pub async fn fetch_snapshot(
         cache.insights_to = i_to;
         cache.insights_revision = insights_revision;
         cache.insights_entries = insight_new;
-        let week_end = week_start + 7 * 86_400;
+        let week_end = dates::add_days(week_start, 7);
         let mut rows: Vec<TimelineRow> = cache
             .insights_entries
             .iter()
@@ -948,7 +949,7 @@ pub async fn fetch_snapshot(
     // Today is always fetched live; overlay it in place on the cached selected
     // year so the current day/month columns stay fresh without cloning 100k rows.
     if y_key == year_of(today_mid) {
-        let tomorrow = today_mid + 86400;
+        let tomorrow = dates::add_days(today_mid, 1);
         cache.year.retain_mut(|l| {
             if l.start_time >= tomorrow { return true; }
             let end = match l.duration {

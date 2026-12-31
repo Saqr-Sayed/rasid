@@ -78,8 +78,8 @@ fn local_parts(ts: i64) -> (u32, chrono::NaiveDate) {
 /// Summarize the selected week and compare it with the preceding week.
 /// `logs` must include both weeks; entries outside the range are ignored.
 pub fn compute_insights(logs: &[InsightLog], week_start: i64, now_sec: i64) -> Insights {
-    let week_end = week_start + 7 * 86_400;
-    let prev_start = week_start - 7 * 86_400;
+    let week_end = super::dates::add_days(week_start, 7);
+    let prev_start = super::dates::add_days(week_start, -7);
     let week_total = total_secs(logs, week_start, week_end, now_sec);
     let prev_week_total = total_secs(logs, prev_start, week_start, now_sec);
 
