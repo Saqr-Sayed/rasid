@@ -423,7 +423,10 @@ impl State {
                 self.select_week(self.week_offset + 1);
                 return;
             }
-            Period::Day => self.week_offset += 1,
+            Period::Day => {
+                self.select_week(self.week_offset + 1);
+                return;
+            }
             Period::Month => {
                 self.selected_day = dates::shift_month(self.selected_day, -1);
             }
@@ -437,7 +440,10 @@ impl State {
                 self.select_week(self.week_offset - 1);
                 return;
             }
-            Period::Day => self.week_offset = (self.week_offset - 1).max(0),
+            Period::Day => {
+                self.select_week(self.week_offset - 1);
+                return;
+            }
             Period::Month => {
                 self.selected_day = dates::shift_month(self.selected_day, 1);
             }
@@ -1228,6 +1234,25 @@ mod tests {
         assert_eq!(s.week_offset, 1);
         assert_eq!(dates::dow(s.selected_day), dates::dow(today));
         assert!(s.selected_day < today);
+        s.nav_next();
+        assert_eq!(s.week_offset, 0);
+        assert_eq!(s.selected_day, today);
+        for _ in 0..20 {
+            s.nav_prev();
+        }
+        assert_eq!(s.week_offset, 7);
+    }
+
+    #[test]
+    fn day_navigation_moves_selected_day_with_week() {
+        let mut s = State::default();
+        s.period = Period::Day;
+        s.week_offset = 0;
+        let today = s.selected_day;
+        s.nav_prev();
+        assert_eq!(s.week_offset, 1);
+        assert_eq!(dates::dow(s.selected_day), dates::dow(today));
+        assert_eq!(today - s.selected_day, 7 * 86_400);
         s.nav_next();
         assert_eq!(s.week_offset, 0);
         assert_eq!(s.selected_day, today);

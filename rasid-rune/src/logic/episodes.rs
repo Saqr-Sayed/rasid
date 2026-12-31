@@ -69,7 +69,7 @@ fn parse_nxm(t: &str) -> Option<(u32, u32)> {
         return None;
     }
     let ep: u32 = t[i..].parse().ok()?;
-    if i == 0 || b[i - 1] != b'x' {
+    if i == 0 || !matches!(b[i - 1], b'x' | b'X') {
         return None;
     }
     i -= 1;
@@ -130,11 +130,16 @@ fn parse_ep_prefix(t: &str) -> Option<(u32, u32)> {
     let up = t.to_uppercase();
     let (head, num) = split_trailing_digits(&up, 3)?;
     let head = head.trim_end();
-    if head.ends_with("EPISODE") || head.ends_with("EP.") || head.ends_with("EP") {
-        Some((0, num))
-    } else {
-        None
-    }
+    let boundary = |prefix: &str| {
+        prefix
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric())
+    };
+    let matched = ["EPISODE", "EP.", "EP"]
+        .into_iter()
+        .find_map(|suffix| head.strip_suffix(suffix).filter(|prefix| boundary(prefix)));
+    matched.map(|_| (0, num))
 }
 
 /// Parse an episode label into (season, episode) for numeric sorting.
@@ -168,6 +173,7 @@ mod tests {
     #[test]
     fn parse_nxm() {
         assert_eq!(parse_episode("Show 3x05"), (3, 5));
+        assert_eq!(parse_episode("Show 3X05"), (3, 5));
     }
 
     #[test]
@@ -188,5 +194,7 @@ mod tests {
         assert_eq!(parse_episode("Show ep 7"), (0, 7));
         assert_eq!(parse_episode("Show episode 12"), (0, 12));
         assert_eq!(parse_episode("no match here"), (0, 0));
+        assert_eq!(parse_episode("Sleep 3"), (0, 0));
+        assert_eq!(parse_episode("Step 3"), (0, 0));
     }
 }
