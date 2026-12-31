@@ -231,7 +231,11 @@ fn heatmap_section(s: &crate::State, p: Palette, lang: Lang) -> El {
                 )
                 .child(legend),
         );
-    let mut rows = col().w_full().gap(4.0);
+    let mut rows = col()
+        .w_full()
+        .gap(4.0)
+        .role("img")
+        .label(t(lang, "insights.heatmap"));
     for d in 0..7u32 {
         let mut row_cells = row().w_full().dir(Direction::Ltr).gap(3.0).center_y();
         row_cells = row_cells.child(
@@ -248,20 +252,9 @@ fn heatmap_section(s: &crate::State, p: Palette, lang: Lang) -> El {
             } else {
                 0.0
             };
-            let label = tf(
-                lang,
-                "insights.heatCell",
-                &[
-                    ("day", &t(lang, &format!("weekdays.short.{d}"))),
-                    ("hour", &format!("{h:02}:00")),
-                    ("duration", &format_duration_lang(lang, Some(secs))),
-                ],
-            );
             row_cells = row_cells.child(
                 el()
                     .key(format!("heat-{d}-{h}"))
-                    .role("img")
-                    .label(label)
                     .grow(1.0)
                     .min_w(0.0)
                     .h(16.0)

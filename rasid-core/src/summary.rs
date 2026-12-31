@@ -106,6 +106,14 @@ fn duration(arabic: bool, secs: i64) -> String {
         } else {
             format!("{h}h")
         }
+    } else if m == 0 {
+        if arabic {
+            if s > 0 { format!("{s}ث") } else { "0د".to_string() }
+        } else if s > 0 {
+            format!("{s}s")
+        } else {
+            "0s".to_string()
+        }
     } else if arabic {
         if s > 0 { format!("{m}د {s}ث") } else { format!("{m}د") }
     } else if s > 0 {
@@ -294,6 +302,22 @@ mod tests {
         assert_eq!(resolved_lang(&db), "ar");
         drop(db);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn short_durations_omit_zero_minutes() {
+        let data = SummaryData {
+            period: SummaryPeriod::Daily,
+            total_secs: 30,
+            top_app: None,
+            top_category: None,
+        };
+        let (_, en) = format_summary(&data, "en");
+        assert!(en.starts_with("Today: 30s ·"), "{en}");
+        let (_, ar) = format_summary(&data, "ar");
+        assert!(ar.starts_with("اليوم: 30ث ·"), "{ar}");
+        let zero = SummaryData { total_secs: 0, ..data };
+        assert!(format_summary(&zero, "en").1.contains("Today: —"));
     }
 
     #[test]

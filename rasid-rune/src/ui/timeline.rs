@@ -306,11 +306,13 @@ pub fn page(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
     );
     if searching {
         search_row = search_row.child(
-            common::text_button("tl-clear", "✕", p, false).on_press(|s: &mut State| {
-                s.searched.replace_text("");
-                s.expanded_id = None;
-                s.refresh();
-            }),
+            common::text_button("tl-clear", "✕", p, false)
+                .on_press(|s: &mut State| {
+                    s.searched.replace_text("");
+                    s.expanded_id = None;
+                    s.refresh();
+                })
+                .label(t(lang, "timeline.clearSearch")),
         );
     }
     card = card.child(search_row);

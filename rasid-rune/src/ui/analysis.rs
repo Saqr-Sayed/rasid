@@ -429,7 +429,8 @@ fn series_row(
                     p,
                     false,
                 )
-                .on_press(|s: &mut State| s.editing_series = None),
+                .on_press(|s: &mut State| s.editing_series = None)
+                .label(t(lang, "analysis.edit.cancel")),
             );
     } else {
         let name_for_search = item.name.clone();
@@ -462,7 +463,8 @@ fn series_row(
                         s.series_edit.replace_text(&item_name);
                         s.editing_series = Some(item_name.clone());
                     }
-                }),
+                })
+                .label(t(lang, "analysis.edit.rename")),
             );
     }
 

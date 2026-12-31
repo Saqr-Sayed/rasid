@@ -1265,6 +1265,7 @@ fn categories_section(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
                                     s.refresh();
                                 },
                             )
+                            .label(t(lang, "settings.categories.delete"))
                         }),
                 );
             }

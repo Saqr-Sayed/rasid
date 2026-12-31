@@ -24,26 +24,44 @@ fn week_title(s: &State, lang: Lang) -> String {
     let (Some(&first), Some(&last)) = (days.first(), days.last()) else {
         return t(lang, "overview.thisWeek");
     };
-    let a = Local
-        .timestamp_opt(first, 0)
-        .single()
-        .map(|d| d.day().to_string())
-        .unwrap_or_default();
-    let b = Local
-        .timestamp_opt(last, 0)
-        .single()
-        .map(|d| d.day().to_string())
-        .unwrap_or_default();
-    let month = Local
-        .timestamp_opt(last, 0)
-        .single()
-        .map(|d| t(lang, &format!("months.{}", d.month0())))
-        .unwrap_or_default();
-    tf(
-        lang,
-        "overview.weekRange.format",
-        &[("a", &a), ("b", &b), ("month", &month)],
-    )
+    let Some(d_first) = Local.timestamp_opt(first, 0).single() else {
+        return t(lang, "overview.thisWeek");
+    };
+    let Some(d_last) = Local.timestamp_opt(last, 0).single() else {
+        return t(lang, "overview.thisWeek");
+    };
+    let a = d_first.day().to_string();
+    let b = d_last.day().to_string();
+    let month_a = t(lang, &format!("months.{}", d_first.month0()));
+    let month_b = t(lang, &format!("months.{}", d_last.month0()));
+    if d_first.year() != d_last.year() {
+        let year_a = d_first.year().to_string();
+        let year_b = d_last.year().to_string();
+        tf(
+            lang,
+            "overview.weekRangeCrossYear.format",
+            &[
+                ("a", &a),
+                ("monthA", &month_a),
+                ("yearA", &year_a),
+                ("b", &b),
+                ("monthB", &month_b),
+                ("yearB", &year_b),
+            ],
+        )
+    } else if d_first.month() != d_last.month() {
+        tf(
+            lang,
+            "overview.weekRangeCrossMonth.format",
+            &[("a", &a), ("monthA", &month_a), ("b", &b), ("monthB", &month_b)],
+        )
+    } else {
+        tf(
+            lang,
+            "overview.weekRange.format",
+            &[("a", &a), ("b", &b), ("month", &month_b)],
+        )
+    }
 }
 
 fn range_label(s: &State, lang: Lang) -> String {
@@ -249,7 +267,7 @@ fn arc_path(cx: f32, cy: f32, r: f32, start_deg: f32, end_deg: f32) -> String {
     format!("M {x0:.2} {y0:.2} A {r:.1} {r:.1} 0 {large} 1 {x1:.2} {y1:.2}")
 }
 
-fn ring_slices(s: &State, dark: bool) -> Vec<(String, i64, Color)> {
+fn ring_slices(s: &State, p: Palette, dark: bool) -> Vec<(String, i64, Color)> {
     let mut ribbon: Vec<(&str, i64)> = s
         .snapshot
         .ribbon
@@ -276,11 +294,8 @@ fn ring_slices(s: &State, dark: bool) -> Vec<(String, i64, Color)> {
         }
     }
     if rest > 0 {
-        slices.push((
-            category_label(s.lang(), "other"),
-            rest,
-            s.category_custom_color("other", dark),
-        ));
+        let rest_label = t(s.lang(), "category.otherCategories");
+        slices.push((rest_label, rest, p.ink_muted));
     }
     let _ = total;
     slices
@@ -295,7 +310,7 @@ fn gauge_card(
     card1_label: &str,
     card1_avg_label: &str,
 ) -> El {
-    let slices = ring_slices(s, dark);
+    let slices = ring_slices(s, p, dark);
     let total: i64 = slices.iter().map(|(_, secs, _)| *secs).sum();
 
     // Ring: 200×200 view box, r=86, stroke=13, gaps of 5° between rounded slices.

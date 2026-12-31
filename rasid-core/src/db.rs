@@ -970,7 +970,7 @@ impl Db {
                 overlap_cte(
                     "LOWER(COALESCE(NULLIF(site_friendly,''), site)) AS grp, \
                      COALESCE(NULLIF(site_friendly,''), site) AS disp,start_time,duration,end_time",
-                    ""
+                    "AND event_type != 'system'"
                 )
             ),
             "app" | "category" | "series" => {
@@ -982,7 +982,7 @@ impl Db {
                 format!(
                     "{}SELECT grp, {sum} AS total FROM overlap
                      WHERE grp != '' GROUP BY grp ORDER BY total DESC",
-                    overlap_cte(&format!("{col} AS grp,start_time,duration,end_time"), "")
+                    overlap_cte(&format!("{col} AS grp,start_time,duration,end_time"), "AND event_type != 'system'")
                 )
             }
             _ => return Vec::new(),
@@ -1007,7 +1007,7 @@ impl Db {
                  CASE WHEN duration IS NULL THEN MAX(?3, start_time)
                       ELSE start_time + MAX(duration,0) END, ?2)
                  - MAX(start_time, ?1)) FROM overlap ORDER BY start_time",
-            overlap_cte("series,episode,start_time,duration,end_time", "AND series != '' AND episode != ''")
+            overlap_cte("series,episode,start_time,duration,end_time", "AND series != '' AND episode != '' AND event_type != 'system'")
         );
         let Ok(mut stmt) = conn.prepare(&sql) else {
             return Vec::new();
@@ -1031,7 +1031,7 @@ impl Db {
         let sql = format!(
             "{}SELECT media_kind, series, app_name, window_title, start_time, duration, end_time
              FROM overlap ORDER BY start_time",
-            overlap_cte("media_kind,series,app_name,window_title,start_time,duration,end_time", "AND media_kind != ''")
+            overlap_cte("media_kind,series,app_name,window_title,start_time,duration,end_time", "AND media_kind != '' AND event_type != 'system'")
         );
         let Ok(mut stmt) = conn.prepare(&sql) else {
             return Vec::new();
@@ -1675,7 +1675,15 @@ impl Db {
         if months == 0 {
             return 0;
         }
-        let cutoff = now - months * 30 * 86_400;
+        let cutoff = {
+            use chrono::TimeZone;
+            chrono::Local
+                .timestamp_opt(now, 0)
+                .single()
+                .and_then(|dt| dt.checked_sub_months(chrono::Months::new(months as u32)))
+                .map(|dt| dt.timestamp())
+                .unwrap_or(now - months * 30 * 86_400)
+        };
         let mut conn = self.conn.lock().unwrap();
         let result = (|| -> Result<usize, String> {
             let tx = conn.transaction().map_err(|e| format!("cannot start prune: {e}"))?;
@@ -4171,6 +4179,44 @@ mod tests {
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", old_path.display()));
         }
+    }
+
+    #[test]
+    fn reports_series_and_content_exclude_system_events() {
+        let db = tmp_db("reports-no-system");
+        let id = db.insert_system_event("boot", "System title", 1000, Some(2000)).expect("system event");
+        db.conn.lock().unwrap().execute_batch(&format!(
+            "UPDATE activity_logs SET friendly_name='Sys', site='system.test', site_friendly='System Site',
+             series='SysSeries', episode='S1E1', media_kind='video', category='media' WHERE id={id};"
+        )).unwrap();
+        let ed = db.insert_log(&test_event("editor", "main.rs"), 1000).expect("editor");
+        db.close_log(ed, 2000);
+        assert!(db.get_timeline(0, 9999).iter().any(|r| r.id == id), "timeline still shows system events");
+        assert!(db.get_report_at(0, 9999, "app", 9999).iter().all(|(k, _)| k != "Sys"));
+        assert!(db.get_report_at(0, 9999, "site", 9999).iter().all(|(k, _)| k != "System Site"));
+        assert!(db.get_report_at(0, 9999, "series", 9999).iter().all(|(k, _)| k != "SysSeries"));
+        assert!(db.get_series_at(0, 9999, 9999).is_empty());
+        assert!(db.get_content_at(0, 9999, 9999).is_empty());
+        assert_eq!(db.get_report_at(0, 9999, "category", 9999),
+            vec![("productivity".to_string(), 1000)]);
+    }
+
+    #[test]
+    fn retention_uses_calendar_months() {
+        use chrono::{Local, TimeZone};
+        let db = tmp_db("retention-calendar");
+        let now = Local.with_ymd_and_hms(2026, 12, 31, 12, 0, 0).unwrap().timestamp();
+        let old = Local.with_ymd_and_hms(2025, 12, 30, 10, 0, 0).unwrap().timestamp();
+        let keep = Local.with_ymd_and_hms(2026, 1, 1, 10, 0, 0).unwrap().timestamp();
+        let old_id = db.insert_log(&test_event("old", "old"), old).expect("old");
+        db.close_log(old_id, old + 600);
+        let keep_id = db.insert_log(&test_event("keep", "keep"), keep).expect("keep");
+        db.close_log(keep_id, keep + 600);
+        db.set_retention_months(12);
+        assert_eq!(db.prune_logs(now), 1);
+        let rows = db.get_timeline(0, now + 1000);
+        assert!(rows.iter().any(|r| r.app_name == "keep"), "within 12 calendar months stays");
+        assert!(rows.iter().all(|r| r.app_name != "old"));
     }
 
     #[test]
