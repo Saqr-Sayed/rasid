@@ -2,7 +2,13 @@
 
 All notable changes to Rasid, per release (tags `v1`, `v2`, …).
 
-## Unreleased
+## v1.0.0 — 2026-12-31
+
+- Full-text activity search backed by an SQLite FTS5 trigram index, with literal substring fallback for short queries.
+- In-app update downloads verify the published release asset against `SHA256SUMS` before installation; release artifacts remain unsigned.
+- Locale-aware week start: Arabic weeks begin Saturday, English weeks begin Monday, with unambiguous English week labels.
+- UI polish: sidebar and update tooltips, 12px minimum helper text, scroll edge fades, Page Up/Page Down navigation, timeline reveal-to-selected-event, consistent Enter-to-save forms, and an actionable empty Insights state.
+- Daemon D-Bus handlers now run blocking SQLite work through the captured Tokio runtime handle, fixing frontend loading hangs.
 
 - In-app updates: check manually from Settings → General → Updates (no background network requests); when a newer GitHub release with a matching platform asset exists, an update button appears above Settings in the sidebar; pressing it downloads, installs, and relaunches Rasid for Linux tar/AppImage, Flatpak, Windows, and macOS (with a release tag/version guard in CI).
 - Adopt the native **Rune** desktop frontend with the "Rasid Nocturne" identity
@@ -11,7 +17,7 @@ All notable changes to Rasid, per release (tags `v1`, `v2`, …).
 - Remove the Tauri/Vue frontend and the GTK prototype; the Rune app is the sole desktop frontend.
 - Multi-platform releases: Windows 10/11 and macOS 13+ join Linux, with an in-process tracker and tray/menu-bar icon on Windows/macOS and the background daemon on Linux.
 - Linux desktop environment support: GNOME Shell extension, KDE KWin script (`kwin-rasid`), Hyprland, Sway, X11 (XFCE/Cinnamon/MATE/Plasma X11), COSMIC via X11/idle fallback, XDG autostart (`rasid-daemon --install/--uninstall`), and StatusNotifierItem tray on all desktops.
-- Linux first-launch self-setup in the app: bundled GNOME extension / KDE KWin script install+enable, daemon start, XDG autostart registration, and a notification asking GNOME users to log out and back in to activate the extension. Version 2.0.0.
+- Linux first-launch self-setup in the app: bundled GNOME extension / KDE KWin script install+enable, daemon start, XDG autostart registration, and a notification asking GNOME users to log out and back in to activate the extension. Version 1.0.0.
 - Add declarative overview, calmer settings layouts, and background refresh
   optimisations.
 - Add a weekly **Insights** view (comparison with last week, top app/site/
