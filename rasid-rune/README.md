@@ -2,6 +2,10 @@
   <img src="../docs/assets/banner-en.svg" width="100%" alt="Rasid — A calm, private time tracker for your desktop. Linux · Windows 10/11 · macOS 13+" />
 </p>
 
+<p align="center">
+  <img src="../docs/assets/screenshot-en.png" width="900" alt="Rasid desktop app — English overview with demo data" />
+</p>
+
 # rasid-rune
 
 Native [Rune](https://github.com/anomalyco/rune) frontend for Rasid on Linux,
@@ -38,7 +42,7 @@ even after the UI quits.
 
 Accessibility and performance: `Ctrl+1..4` view shortcuts, `Ctrl+,` Settings,
 `F` Focus toggle, `Esc` close Settings (with hints in Settings), a WCAG-tested
-high-contrast theme, Arabic CLDR pluralization and Arabic-Indic digits, an
+high-contrast theme, Arabic CLDR pluralization and Western digits, an
 incremental Insights cache keyed by the DB activity revision (no 14-day refetch
 on idle polls), and a startup snapshot benchmark under 200 ms on 100k rows.
 Scheduled daily/weekly summary notifications run from the daemon at 21:00 local

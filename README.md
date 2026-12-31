@@ -11,6 +11,10 @@
   <a href="rust-toolchain.toml"><img alt="Rust 1.99.1" src="https://shieldcn.dev/badge/Rust-1.99.1.svg?variant=secondary&logo=rust" /></a>
 </p>
 
+<p align="center">
+  <img src="docs/assets/screenshot-en.png" width="900" alt="Rasid desktop app — English overview with demo data" />
+</p>
+
 **Rasid** (راصد, “the observer”) keeps a quiet, local record of where your desktop time goes: the apps and windows you use, the media playing, the files you touch, and when your computer boots, sleeps, and wakes. It turns that into a clear timeline, a weekly review, and friendly nudges when you set limits. No account, no cloud, no telemetry — everything lives in one SQLite file on your machine.
 
 It runs on Linux, Windows, and macOS with an Arabic-first, RTL-native interface and English support.
