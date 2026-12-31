@@ -25,7 +25,7 @@ use backends::wait_for_backend;
 #[cfg(target_os = "linux")]
 use rasid_core::db::Db;
 #[cfg(target_os = "linux")]
-use rasid_core::tracker::{run_tracker_loop, unix_now, SysEvents};
+use rasid_core::tracker::{run_tracker_loop_until, unix_now, SysEvents};
 #[cfg(target_os = "linux")]
 use rasid_core::watcher::spawn_file_watcher;
 
@@ -128,12 +128,14 @@ async fn main() {
 
     let (_conn, tracker, kde_cache) = dbus_api::serve(db.clone()).await.unwrap();
 
+    let tracker_stop = Arc::new(AtomicBool::new(false));
+    let tracker_stop_thread = tracker_stop.clone();
     let handle = tokio::runtime::Handle::current();
     let db2 = db.clone();
     let sys2 = sys.clone();
-    std::thread::spawn(move || {
+    let tracker_thread = std::thread::spawn(move || {
         let backend = wait_for_backend(kde_cache);
-        run_tracker_loop(
+        run_tracker_loop_until(
             db2,
             backend,
             &sys2,
@@ -148,6 +150,7 @@ async fn main() {
                     }
                 });
             },
+            tracker_stop_thread,
         );
     });
 
@@ -155,6 +158,8 @@ async fn main() {
         .expect("sigterm handler");
     tokio::select! {
         _ = sigterm.recv() => {
+            tracker_stop.store(true, Ordering::Relaxed);
+            let _ = tracker_thread.join();
             let now = unix_now();
             db.close_dangling(now);
             let kind = if shutdown.load(Ordering::Relaxed) { "power_off" } else { "logout" };

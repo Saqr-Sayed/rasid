@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -68,10 +69,30 @@ impl SysEvents {
 /// heartbeat + a poll gap closes dangling entries at the suspend moment.
 pub fn run_tracker_loop<F>(
     db: Arc<Db>,
+    backend: impl WindowSource,
+    sys: &SysEvents,
+    metadata: &dyn Fn(&str, &str) -> Option<MediaMeta>,
+    on_change: F,
+) where
+    F: FnMut(&str, &str, i64),
+{
+    run_tracker_loop_until(
+        db,
+        backend,
+        sys,
+        metadata,
+        on_change,
+        Arc::new(AtomicBool::new(false)),
+    )
+}
+
+pub fn run_tracker_loop_until<F>(
+    db: Arc<Db>,
     mut backend: impl WindowSource,
     sys: &SysEvents,
     metadata: &dyn Fn(&str, &str) -> Option<MediaMeta>,
     mut on_change: F,
+    stop: Arc<AtomicBool>,
 ) where
     F: FnMut(&str, &str, i64),
 {
@@ -94,6 +115,12 @@ pub fn run_tracker_loop<F>(
     loop {
         std::thread::sleep(Duration::from_secs(1));
         let now = unix_now();
+        if stop.load(Ordering::Relaxed) {
+            if let Some(id) = current_log_id.take() {
+                db.close_log(id, now);
+            }
+            break;
+        }
 
         if now - last_hb >= 10 {
             db.set_setting("last_alive", &now.to_string());

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -173,19 +173,23 @@ pub struct Db {
     conn: Mutex<Connection>,
     path: PathBuf,
     storage_error: Option<String>,
+    category_resolver: Mutex<Option<Arc<CategoryResolver>>>,
 }
 
+#[derive(Clone)]
 enum RulePattern {
     Regex(Option<regex::Regex>),
     Literal(String),
 }
 
+#[derive(Clone)]
 struct CompiledRule {
     category: String,
     field: String,
     pattern: RulePattern,
 }
 
+#[derive(Clone)]
 struct CategoryResolver {
     app_members: Vec<(String, String)>,
     site_members: Vec<(String, String)>,
@@ -407,6 +411,7 @@ impl Db {
             conn: Mutex::new(conn),
             path: path.to_path_buf(),
             storage_error: None,
+            category_resolver: Mutex::new(None),
         };
         db.migrate()?;
         Ok(db)
@@ -432,6 +437,7 @@ impl Db {
             conn: Mutex::new(conn),
             path: path.to_path_buf(),
             storage_error: Some(err),
+            category_resolver: Mutex::new(None),
         };
         if let Err(err) = db.migrate() {
             eprintln!("rasid-db: degraded migration failed: {err}");
@@ -1682,6 +1688,7 @@ impl Db {
         conn.execute("DETACH DATABASE restore_src", [])
             .map_err(|e| format!("restore detach failed: {e}"))?;
         drop(conn);
+        self.invalidate_category_cache();
         harden_file_permissions(&self.path);
         Ok(sidecar)
     }
@@ -2286,6 +2293,34 @@ impl Db {
 
     /// Priority: manual app member → manual site member → category rules
     /// (priority ASC, id ASC) → classifier slug → "أخرى".
+    fn invalidate_category_cache(&self) {
+        *self
+            .category_resolver
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    fn cached_category_resolver(&self) -> Option<Arc<CategoryResolver>> {
+        if let Some(resolver) = self
+            .category_resolver
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            return Some(resolver);
+        }
+        let loaded = {
+            let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+            CategoryResolver::load(&conn).ok()?
+        };
+        let resolver = Arc::new(loaded);
+        *self
+            .category_resolver
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(resolver.clone());
+        Some(resolver)
+    }
+
     pub fn resolve_category_with_title(
         &self,
         app: &str,
@@ -2293,8 +2328,7 @@ impl Db {
         title: &str,
         slug: &str,
     ) -> String {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let Ok(resolver) = CategoryResolver::load(&conn) else {
+        let Some(resolver) = self.cached_category_resolver() else {
             return "أخرى".to_string();
         };
         resolver.resolve(app, site, title, slug)
@@ -2329,6 +2363,7 @@ impl Db {
         is_regex: i64,
         priority: i64,
     ) -> i64 {
+        self.invalidate_category_cache();
         let category = category.trim();
         if category.is_empty()
             || pattern.trim().is_empty()
@@ -2375,6 +2410,7 @@ impl Db {
     }
 
     pub fn remove_category_rule(&self, id: i64) {
+        self.invalidate_category_cache();
         {
             let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
             conn.execute("DELETE FROM category_rules WHERE id=?1", params![id]).ok();
@@ -2384,6 +2420,7 @@ impl Db {
 
 
     pub fn add_category(&self, name: &str, color: &str) -> i64 {
+        self.invalidate_category_cache();
         let name = name.trim();
         if name.is_empty() { return 0; }
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
@@ -2396,6 +2433,7 @@ impl Db {
     }
 
     pub fn rename_category(&self, id: i64, new_name: &str) {
+        self.invalidate_category_cache();
         let new_name = new_name.trim();
         if new_name.is_empty() {
             return;
@@ -2421,6 +2459,7 @@ impl Db {
     }
 
     pub fn add_category_member(&self, id: i64, kind: &str, target: &str) {
+        self.invalidate_category_cache();
         let t = target.trim().to_lowercase();
         if t.is_empty() { return; }
         {
@@ -2432,6 +2471,7 @@ impl Db {
     }
 
     pub fn delete_category_member(&self, kind: &str, target: &str) {
+        self.invalidate_category_cache();
         let t = target.to_lowercase();
         {
             let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
@@ -2441,6 +2481,7 @@ impl Db {
     }
 
     pub fn delete_category(&self, id: i64) -> bool {
+        self.invalidate_category_cache();
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let deletable: Option<i64> = conn.query_row(
             "SELECT is_deletable FROM categories WHERE id=?1", params![id], |r| r.get(0)).ok();
@@ -2464,6 +2505,7 @@ impl Db {
     }
 
     fn reclassify_all_result(&self) -> Result<(), String> {
+        self.invalidate_category_cache();
         let (rows, resolver): (Vec<(i64, String, String, String)>, CategoryResolver) = {
             let conn = self.conn.lock().map_err(|_| "database lock poisoned".to_string())?;
             let resolver = CategoryResolver::load(&conn)?;
