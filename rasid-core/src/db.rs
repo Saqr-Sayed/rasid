@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::sync::Mutex;
@@ -8,7 +8,64 @@ use serde::{Deserialize, Serialize};
 
 use crate::classifier::{builtin_name, short_name};
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
+
+const REV_INSERT_TRIGGER: &str = "CREATE TRIGGER IF NOT EXISTS trg_activity_logs_rev_insert
+AFTER INSERT ON activity_logs BEGIN
+    INSERT INTO settings(key, value) VALUES('activity_revision', '1')
+    ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);
+END;";
+const REV_UPDATE_TRIGGER: &str = "CREATE TRIGGER trg_activity_logs_rev_update
+AFTER UPDATE ON activity_logs
+WHEN OLD.event_type IS NOT NEW.event_type
+  OR OLD.app_name IS NOT NEW.app_name
+  OR OLD.window_title IS NOT NEW.window_title
+  OR OLD.start_time IS NOT NEW.start_time
+  OR OLD.end_time IS NOT NEW.end_time
+  OR OLD.duration IS NOT NEW.duration
+  OR OLD.friendly_name IS NOT NEW.friendly_name
+  OR OLD.site IS NOT NEW.site
+  OR OLD.site_friendly IS NOT NEW.site_friendly
+  OR OLD.category IS NOT NEW.category
+  OR OLD.series IS NOT NEW.series
+  OR OLD.episode IS NOT NEW.episode
+  OR OLD.detail IS NOT NEW.detail
+  OR OLD.media_kind IS NOT NEW.media_kind
+BEGIN
+    INSERT INTO settings(key, value) VALUES('activity_revision', '1')
+    ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);
+END;";
+const REV_DELETE_TRIGGER: &str = "CREATE TRIGGER IF NOT EXISTS trg_activity_logs_rev_delete
+AFTER DELETE ON activity_logs BEGIN
+    INSERT INTO settings(key, value) VALUES('activity_revision', '1')
+    ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);
+END;";
+
+fn bump_activity_revision(conn: &Connection) -> Result<(), String> {
+    conn.execute(
+        "INSERT INTO settings(key, value) VALUES('activity_revision', '1')
+         ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)",
+        [],
+    )
+    .map(|_| ())
+    .map_err(|e| format!("bump activity revision: {e}"))
+}
+
+fn overlap_cte(cols: &str, extra: &str) -> String {
+    format!(
+        "WITH overlap AS (
+            SELECT {cols} FROM activity_logs INDEXED BY idx_start_time
+            WHERE start_time >= ?1 AND start_time < ?2 {extra}
+            UNION ALL
+            SELECT {cols} FROM activity_logs INDEXED BY idx_end_time
+            WHERE duration IS NOT NULL AND end_time IS NOT NULL
+              AND start_time < ?1 AND end_time > ?1 AND start_time < ?2 {extra}
+            UNION ALL
+            SELECT {cols} FROM activity_logs INDEXED BY idx_open_start
+            WHERE duration IS NULL AND start_time < ?1 AND start_time < ?2 AND ?3 > ?1 {extra}
+        ) "
+    )
+}
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 pub struct LogEntry {
@@ -114,6 +171,134 @@ pub struct Db {
     conn: Mutex<Connection>,
     path: PathBuf,
     storage_error: Option<String>,
+}
+
+enum RulePattern {
+    Regex(Option<regex::Regex>),
+    Literal(String),
+}
+
+struct CompiledRule {
+    category: String,
+    field: String,
+    pattern: RulePattern,
+}
+
+struct CategoryResolver {
+    app_members: Vec<(String, String)>,
+    site_members: Vec<(String, String)>,
+    rules: Vec<CompiledRule>,
+    by_slug: HashMap<String, String>,
+}
+
+impl CategoryResolver {
+    fn load(conn: &Connection) -> Result<Self, String> {
+        let app_members = {
+            let mut stmt = conn.prepare(
+                "SELECT c.name, LOWER(m.target) FROM category_members m
+                 JOIN categories c ON c.id=m.category_id
+                 WHERE m.kind='app' ORDER BY LENGTH(m.target) DESC, m.id ASC",
+            ).map_err(|e| format!("load app members: {e}"))?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(|e| format!("load app members: {e}"))?;
+            rows.collect::<rusqlite::Result<Vec<(String, String)>>>()
+                .map_err(|e| format!("load app member: {e}"))?
+        };
+        let site_members = {
+            let mut stmt = conn.prepare(
+                "SELECT c.name, LOWER(m.target) FROM category_members m
+                 JOIN categories c ON c.id=m.category_id
+                 WHERE m.kind='site' ORDER BY m.id ASC",
+            ).map_err(|e| format!("load site members: {e}"))?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(|e| format!("load site members: {e}"))?;
+            rows.collect::<rusqlite::Result<Vec<(String, String)>>>()
+                .map_err(|e| format!("load site member: {e}"))?
+        };
+        let rules = {
+            let mut stmt = conn.prepare(
+                "SELECT category, field, pattern, is_regex FROM category_rules
+                 ORDER BY priority ASC, id ASC",
+            ).map_err(|e| format!("load category rules: {e}"))?;
+            let rows = stmt.query_map([], |r| Ok((
+                r.get::<_, String>(0)?, r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?, r.get::<_, i64>(3)?,
+            ))).map_err(|e| format!("load category rules: {e}"))?;
+            let mut out = Vec::new();
+            for row in rows {
+                let (category, field, pattern, is_regex) =
+                    row.map_err(|e| format!("load category rule: {e}"))?;
+                if category.trim().is_empty() { continue; }
+                let pattern = if is_regex != 0 {
+                    RulePattern::Regex(
+                        regex::RegexBuilder::new(&pattern)
+                            .case_insensitive(true)
+                            .build()
+                            .ok(),
+                    )
+                } else {
+                    RulePattern::Literal(pattern.to_lowercase())
+                };
+                out.push(CompiledRule { category, field, pattern });
+            }
+            out
+        };
+        let mut by_slug = HashMap::new();
+        {
+            let mut stmt = conn.prepare("SELECT slug, name FROM categories ORDER BY id ASC")
+                .map_err(|e| format!("load categories: {e}"))?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                .map_err(|e| format!("load categories: {e}"))?;
+            for row in rows {
+                let (slug, name) = row.map_err(|e| format!("load category: {e}"))?;
+                by_slug.entry(slug).or_insert(name);
+            }
+        }
+        Ok(Self { app_members, site_members, rules, by_slug })
+    }
+
+    fn resolve(&self, app: &str, site: &str, title: &str, slug: &str) -> String {
+        let app_l = app.to_lowercase();
+        if !app_l.is_empty() {
+            for (category, target) in &self.app_members {
+                if app_l.contains(target.as_str()) {
+                    return category.clone();
+                }
+            }
+        }
+        if !site.trim().is_empty() {
+            let site_trimmed = site.trim().to_lowercase();
+            for (category, target) in &self.site_members {
+                if target == &site_trimmed {
+                    return category.clone();
+                }
+            }
+        }
+        let site_l = site.to_lowercase();
+        let title_l = title.to_lowercase();
+        for rule in &self.rules {
+            let hits = match &rule.pattern {
+                RulePattern::Regex(Some(re)) => match rule.field.as_str() {
+                    "app" => re.is_match(&app_l),
+                    "site" => !site_l.is_empty() && re.is_match(&site_l),
+                    _ => re.is_match(title),
+                },
+                RulePattern::Regex(None) => false,
+                RulePattern::Literal(pattern) => match rule.field.as_str() {
+                    "app" => app_l.contains(pattern.as_str()),
+                    "site" => !site_l.is_empty() && site_l.contains(pattern.as_str()),
+                    _ => title_l.contains(pattern.as_str()),
+                },
+            };
+            if hits {
+                return rule.category.clone();
+            }
+        }
+        self.by_slug.get(slug)
+            .or_else(|| self.by_slug.get("other"))
+            .cloned()
+            .unwrap_or_else(|| "أخرى".to_string())
+    }
 }
 
 const NEW_COLUMNS: &[(&str, &str)] = &[
@@ -238,14 +423,12 @@ impl Db {
     }
 
     fn migrate(&self) -> Result<(), String> {
-        let schema_pending = {
+        let (needs_v1, needs_v2) = {
             let conn = self.conn.lock().map_err(|_| "database lock poisoned".to_string())?;
             let version: i64 = conn
                 .query_row("PRAGMA user_version", [], |r| r.get(0))
                 .map_err(|e| format!("read schema version: {e}"))?;
-            if version >= SCHEMA_VERSION {
-                false
-            } else {
+            if version < 1 {
                 conn.execute_batch(
                     "CREATE TABLE IF NOT EXISTS activity_logs (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -397,8 +580,21 @@ impl Db {
                 conn.execute_batch(
                     "            CREATE TRIGGER IF NOT EXISTS trg_activity_logs_rev_insert\n            AFTER INSERT ON activity_logs BEGIN\n                INSERT INTO settings(key, value) VALUES('activity_revision', '1')\n                ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);\n            END;\n            DROP TRIGGER IF EXISTS trg_activity_logs_rev_update;\n            CREATE TRIGGER trg_activity_logs_rev_update\n            AFTER UPDATE ON activity_logs\n            WHEN OLD.event_type IS NOT NEW.event_type\n              OR OLD.app_name IS NOT NEW.app_name\n              OR OLD.window_title IS NOT NEW.window_title\n              OR OLD.start_time IS NOT NEW.start_time\n              OR OLD.end_time IS NOT NEW.end_time\n              OR OLD.duration IS NOT NEW.duration\n              OR OLD.friendly_name IS NOT NEW.friendly_name\n              OR OLD.site IS NOT NEW.site\n              OR OLD.site_friendly IS NOT NEW.site_friendly\n              OR OLD.category IS NOT NEW.category\n              OR OLD.series IS NOT NEW.series\n              OR OLD.episode IS NOT NEW.episode\n              OR OLD.detail IS NOT NEW.detail\n              OR OLD.media_kind IS NOT NEW.media_kind\n            BEGIN\n                INSERT INTO settings(key, value) VALUES('activity_revision', '1')\n                ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);\n            END;\n            CREATE TRIGGER IF NOT EXISTS trg_activity_logs_rev_delete\n            AFTER DELETE ON activity_logs BEGIN\n                INSERT INTO settings(key, value) VALUES('activity_revision', '1')\n                ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);\n            END;"
                 ).map_err(|e| format!("migrate activity revision triggers: {e}"))?;
-                true
             }
+            if version < 2 {
+                conn.execute_batch(
+                    "UPDATE activity_logs
+                        SET end_time = start_time + MAX(duration,0)
+                      WHERE duration IS NOT NULL
+                        AND (end_time IS NULL OR end_time != start_time + MAX(duration,0));
+                     DROP INDEX IF EXISTS idx_window_title;
+                     CREATE INDEX IF NOT EXISTS idx_end_time
+                        ON activity_logs(end_time) WHERE duration IS NOT NULL AND end_time IS NOT NULL;
+                     CREATE INDEX IF NOT EXISTS idx_open_start
+                        ON activity_logs(start_time) WHERE duration IS NULL;"
+                ).map_err(|e| format!("migrate range indexes: {e}"))?;
+            }
+            (version < 1, version < SCHEMA_VERSION)
         };
         let was_seeded = self.seed_if_empty()?;
         let listening_added = self.seed_missing_builtins()?;
@@ -406,11 +602,13 @@ impl Db {
         if was_seeded || listening_added || migrated || self.has_stale_category_rows() {
             self.reclassify_all_result()?;
         }
-        if schema_pending {
+        if needs_v1 {
             self.backfill_media_kind()?;
             self.backfill_generic_media_kind()?;
             self.backfill_series()?;
             self.backfill_sites_result()?;
+        }
+        if needs_v2 {
             let conn = self.conn.lock().map_err(|_| "database lock poisoned".to_string())?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(|e| format!("record schema version: {e}"))?;
@@ -509,14 +707,12 @@ impl Db {
     pub fn get_summary_logs_at(&self, from: i64, to: i64, now: i64) -> Vec<SummaryLog> {
         let to_excl = to.saturating_add(1);
         let conn = self.conn.lock().unwrap();
-        let Ok(mut stmt) = conn.prepare(
-            "SELECT event_type,app_name,category,site,start_time,duration,end_time
-             FROM activity_logs
-             WHERE start_time < ?2
-               AND (start_time >= ?1 OR CASE WHEN duration IS NULL THEN MAX(?3, start_time)
-                    ELSE start_time + MAX(duration,0) END > ?1)
-             ORDER BY start_time DESC",
-        ) else {
+        let sql = format!(
+            "{}SELECT event_type,app_name,category,site,start_time,duration,end_time
+             FROM overlap ORDER BY start_time DESC",
+            overlap_cte("event_type,app_name,category,site,start_time,duration,end_time", "")
+        );
+        let Ok(mut stmt) = conn.prepare(&sql) else {
             return Vec::new();
         };
         stmt.query_map(params![from, to_excl, now], |r| {
@@ -545,16 +741,17 @@ impl Db {
         let to_excl = to.saturating_add(1);
         let conn = self.conn.lock().unwrap();
         let sql = format!(
-            "SELECT {} FROM activity_logs
-             WHERE start_time < ?2
-               AND (start_time >= ?1 OR CASE WHEN duration IS NULL THEN MAX(?3, start_time)
-                    ELSE start_time + MAX(duration,0) END > ?1)
-             ORDER BY start_time DESC",
+            "{}SELECT {} FROM overlap ORDER BY start_time DESC",
+            overlap_cte(Self::LOG_COLS, ""),
             Self::LOG_COLS
         );
-        let mut stmt = conn.prepare(&sql).unwrap();
-        stmt.query_map(params![from, to_excl, now], Self::row_to_entry).unwrap()
-            .filter_map(|r| r.ok())
+        let Ok(mut stmt) = conn.prepare(&sql) else {
+            return Vec::new();
+        };
+        stmt.query_map(params![from, to_excl, now], Self::row_to_entry)
+            .map(|rows| rows.filter_map(|r| r.ok()).collect::<Vec<_>>())
+            .unwrap_or_default()
+            .into_iter()
             .map(|mut e| {
                 let (start_time, duration, end_time, _) =
                     clip_row(e.start_time, e.duration, e.end_time, from, to_excl, now);
@@ -564,6 +761,46 @@ impl Db {
                 e
             })
             .collect()
+    }
+
+    fn visit_timeline_asc(
+        &self,
+        from: i64,
+        to: i64,
+        mut visit: impl FnMut(LogEntry) -> Result<(), String>,
+    ) -> Result<usize, String> {
+        let to_excl = to.saturating_add(1);
+        let now = crate::tracker::unix_now();
+        let conn = self.conn.lock().map_err(|_| "database lock poisoned".to_string())?;
+        let sql = format!(
+            "{}SELECT {} FROM overlap ORDER BY start_time ASC, id ASC",
+            overlap_cte(Self::LOG_COLS, ""),
+            Self::LOG_COLS
+        );
+        let mut stmt = conn
+            .prepare(&sql)
+            .map_err(|e| format!("cannot query export rows: {e}"))?;
+        let rows = stmt
+            .query_map(params![from, to_excl, now], Self::row_to_entry)
+            .map_err(|e| format!("cannot query export rows: {e}"))?;
+        let mut count = 0usize;
+        for row in rows {
+            let mut entry = row.map_err(|e| format!("cannot read export row: {e}"))?;
+            let (start_time, duration, end_time, _) = clip_row(
+                entry.start_time,
+                entry.duration,
+                entry.end_time,
+                from,
+                to_excl,
+                now,
+            );
+            entry.start_time = start_time;
+            entry.duration = duration;
+            entry.end_time = end_time;
+            visit(entry)?;
+            count += 1;
+        }
+        Ok(count)
     }
 
     pub fn get_status(&self) -> (i64, String, String) {
@@ -657,20 +894,15 @@ impl Db {
 
     pub fn activity_total_at(&self, from: i64, to: i64, now: i64) -> i64 {
         let to_excl = to.saturating_add(1);
-        self.conn
-            .lock()
-            .unwrap()
-            .query_row(
-                "SELECT COALESCE(SUM(MAX(0, MIN(
-                     CASE WHEN duration IS NULL THEN MAX(?3, start_time)
-                          ELSE start_time + MAX(duration,0) END, ?2)
-                     - MAX(start_time, ?1))),0) FROM activity_logs
-                 WHERE event_type != 'system' AND start_time < ?2
-                   AND (start_time >= ?1 OR CASE WHEN duration IS NULL THEN MAX(?3, start_time)
-                        ELSE start_time + MAX(duration,0) END > ?1)",
-                params![from, to_excl, now],
-                |r| r.get::<_, i64>(0),
-            )
+        let sql = format!(
+            "{}SELECT COALESCE(SUM(MAX(0, MIN(
+                 CASE WHEN duration IS NULL THEN MAX(?3, start_time)
+                      ELSE start_time + MAX(duration,0) END, ?2)
+                 - MAX(start_time, ?1))),0) FROM overlap",
+            overlap_cte("event_type,start_time,duration,end_time", "AND event_type != 'system'")
+        );
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(&sql, params![from, to_excl, now], |r| r.get::<_, i64>(0))
             .unwrap_or(0)
     }
 
@@ -698,18 +930,19 @@ impl Db {
         let to_excl = to.saturating_add(1);
         let conn = self.conn.lock().unwrap();
         let sql = format!(
-            "SELECT {col}, SUM(MAX(0, MIN(
+            "{}SELECT grp, SUM(MAX(0, MIN(
                  CASE WHEN duration IS NULL THEN MAX(?3, start_time)
                       ELSE start_time + MAX(duration,0) END, ?2)
-                 - MAX(start_time, ?1))) AS total FROM activity_logs
-             WHERE start_time < ?2
-               AND (start_time >= ?1 OR CASE WHEN duration IS NULL THEN MAX(?3, start_time)
-                    ELSE start_time + MAX(duration,0) END > ?1)
-               AND {col} != ''
-             GROUP BY {col} ORDER BY total DESC");
-        let mut stmt = conn.prepare(&sql).unwrap();
-        stmt.query_map(params![from, to_excl, now], |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
-            .filter_map(|r| r.ok()).collect()
+                 - MAX(start_time, ?1))) AS total FROM overlap
+             WHERE grp != '' GROUP BY grp ORDER BY total DESC",
+            overlap_cte(&format!("{col} AS grp,start_time,duration,end_time"), "")
+        );
+        let Ok(mut stmt) = conn.prepare(&sql) else {
+            return Vec::new();
+        };
+        stmt.query_map(params![from, to_excl, now], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map(|rows| rows.filter_map(|r| r.ok()).collect())
+            .unwrap_or_default()
     }
 
     pub fn get_series(&self, from: i64, to: i64) -> Vec<(String, String, i64)> {
@@ -719,17 +952,19 @@ impl Db {
     pub fn get_series_at(&self, from: i64, to: i64, now: i64) -> Vec<(String, String, i64)> {
         let to_excl = to.saturating_add(1);
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT series, episode, MAX(0, MIN(
+        let sql = format!(
+            "{}SELECT series, episode, MAX(0, MIN(
                  CASE WHEN duration IS NULL THEN MAX(?3, start_time)
                       ELSE start_time + MAX(duration,0) END, ?2)
-                 - MAX(start_time, ?1)) FROM activity_logs
-             WHERE series != '' AND episode != '' AND start_time < ?2
-               AND (start_time >= ?1 OR CASE WHEN duration IS NULL THEN MAX(?3, start_time)
-                    ELSE start_time + MAX(duration,0) END > ?1)
-             ORDER BY start_time").unwrap();
-        stmt.query_map(params![from, to_excl, now], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap()
-            .filter_map(|r| r.ok()).collect()
+                 - MAX(start_time, ?1)) FROM overlap ORDER BY start_time",
+            overlap_cte("series,episode,start_time,duration,end_time", "AND series != '' AND episode != ''")
+        );
+        let Ok(mut stmt) = conn.prepare(&sql) else {
+            return Vec::new();
+        };
+        stmt.query_map(params![from, to_excl, now], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map(|rows| rows.filter_map(|r| r.ok()).collect())
+            .unwrap_or_default()
     }
 
     /// صفوف المحتوى المجمَّعة — صف واحد لكل عنوان مميز: (bucket, series, name, seconds).
@@ -743,14 +978,15 @@ impl Db {
     pub fn get_content_at(&self, from: i64, to: i64, now: i64) -> Vec<(String, String, String, i64)> {
         let to_excl = to.saturating_add(1);
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT media_kind, series, app_name, window_title, start_time, duration, end_time
-             FROM activity_logs
-             WHERE media_kind != '' AND start_time < ?2
-               AND (start_time >= ?1 OR CASE WHEN duration IS NULL THEN MAX(?3, start_time)
-                    ELSE start_time + MAX(duration,0) END > ?1)
-             ORDER BY start_time").unwrap();
-        let rows: Vec<(String, String, String, i64)> = stmt.query_map(params![from, to_excl, now], |r| {
+        let sql = format!(
+            "{}SELECT media_kind, series, app_name, window_title, start_time, duration, end_time
+             FROM overlap ORDER BY start_time",
+            overlap_cte("media_kind,series,app_name,window_title,start_time,duration,end_time", "AND media_kind != ''")
+        );
+        let Ok(mut stmt) = conn.prepare(&sql) else {
+            return Vec::new();
+        };
+        let rows: Vec<(String, String, String, i64)> = match stmt.query_map(params![from, to_excl, now], |r| {
             let start: i64 = r.get(4)?;
             let duration: Option<i64> = r.get(5)?;
             let end_time: Option<i64> = r.get(6)?;
@@ -758,11 +994,15 @@ impl Db {
             let app: String = r.get(2)?;
             let title: String = r.get(3)?;
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, app, title, overlap))
-        }).unwrap().filter_map(|r| r.ok())
-        .map(|(kind, series, app, title, dur)| {
-            (kind, series, crate::classifier::clean_title(&app, &title), dur)
-        })
-        .collect();
+        }) {
+            Ok(rows) => rows
+                .filter_map(|r| r.ok())
+                .map(|(kind, series, app, title, dur)| {
+                    (kind, series, crate::classifier::clean_title(&app, &title), dur)
+                })
+                .collect(),
+            Err(_) => return Vec::new(),
+        };
 
         // ponytail: تجميع في Rust بلا تغيير الاستعلام (نفس نمط
         // get_report/get_timeline)؛ ترتيب start_time المضمون من القاعدة يمنح
@@ -931,7 +1171,6 @@ impl Db {
                     .map_err(|e| format!("cannot create export folder: {e}"))?;
             }
         }
-        let entries = self.get_timeline(from, to);
         let notes: Vec<(i64, String)> = {
             let conn = self.conn.lock().unwrap();
             let mut stmt = conn
@@ -954,15 +1193,12 @@ impl Db {
             "id,event_type,app_name,window_title,start_time,end_time,duration,friendly_name,site,site_friendly,category,series,episode,detail"
         )
         .map_err(|e| format!("export write failed: {e}"))?;
-        let mut count = 0usize;
         let mut write_row = |fields: &[String]| -> Result<(), String> {
             let line = fields.iter().map(|f| Self::csv_field(f)).collect::<Vec<_>>().join(",");
             writeln!(file, "{line}").map_err(|e| format!("export write failed: {e}"))
         };
         // Chronological order is easier to read in spreadsheets.
-        let mut entries = entries;
-        entries.sort_by(|a, b| a.start_time.cmp(&b.start_time).then_with(|| a.id.cmp(&b.id)));
-        for e in entries {
+        let mut count = self.visit_timeline_asc(from, to, |e| {
             write_row(&[
                 e.id.to_string(),
                 e.event_type,
@@ -978,9 +1214,8 @@ impl Db {
                 e.series,
                 e.episode,
                 e.detail,
-            ])?;
-            count += 1;
-        }
+            ])
+        })?;
         for (week, note) in notes {
             write_row(&[
                 "0".into(),
@@ -1018,8 +1253,6 @@ impl Db {
                     .map_err(|e| format!("cannot create export folder: {e}"))?;
             }
         }
-        let mut logs = self.get_timeline(from, to);
-        logs.sort_by(|a, b| a.start_time.cmp(&b.start_time).then_with(|| a.id.cmp(&b.id)));
         let review_notes: Vec<JsonReviewNote> = {
             let conn = self.conn.lock().unwrap();
             let mut stmt = conn
@@ -1035,23 +1268,41 @@ impl Db {
                 })
                 .collect()
         };
-        let count = logs.len() + review_notes.len();
-        let backup = JsonBackup {
-            version: 1,
-            exported_at: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0),
-            from,
-            to,
-            logs,
-            review_notes,
-        };
-        let json = serde_json::to_string_pretty(&backup)
+        let exported_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let file = std::fs::File::create(target).map_err(|e| format!("export write failed: {e}"))?;
+        let mut out = BufWriter::new(file);
+        write!(
+            out,
+            "{{\n  \"version\": 1,\n  \"exported_at\": {exported_at},\n  \"from\": {from},\n  \"to\": {to},\n  \"logs\": ["
+        ).map_err(|e| format!("export write failed: {e}"))?;
+        let mut first = true;
+        let log_count = self.visit_timeline_asc(from, to, |entry| {
+            let json = serde_json::to_string(&entry)
+                .map_err(|e| format!("cannot serialize JSON backup: {e}"))?;
+            if first {
+                out.write_all(b"\n    ").map_err(|e| format!("export write failed: {e}"))?;
+                first = false;
+            } else {
+                out.write_all(b",\n    ").map_err(|e| format!("export write failed: {e}"))?;
+            }
+            out.write_all(json.as_bytes()).map_err(|e| format!("export write failed: {e}"))
+        })?;
+        if first {
+            out.write_all(b"]").map_err(|e| format!("export write failed: {e}"))?;
+        } else {
+            out.write_all(b"\n  ]").map_err(|e| format!("export write failed: {e}"))?;
+        }
+        out.write_all(b",\n  \"review_notes\": ").map_err(|e| format!("export write failed: {e}"))?;
+        serde_json::to_writer(&mut out, &review_notes)
             .map_err(|e| format!("cannot serialize JSON backup: {e}"))?;
-        std::fs::write(target, json).map_err(|e| format!("export write failed: {e}"))?;
+        out.write_all(b"\n}\n").map_err(|e| format!("export write failed: {e}"))?;
+        out.flush().map_err(|e| format!("export write failed: {e}"))?;
+        drop(out);
         harden_file_permissions(target);
-        Ok(count)
+        Ok(log_count + review_notes.len())
     }
 
     /// Import a JSON backup without deleting existing data; duplicate rows and
@@ -1070,29 +1321,48 @@ impl Db {
         }
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction().map_err(|e| format!("cannot start import: {e}"))?;
+        tx.execute_batch(
+            "DROP TRIGGER IF EXISTS trg_activity_logs_rev_insert;
+             CREATE TEMP TABLE IF NOT EXISTS import_seen (
+                event_type TEXT NOT NULL,
+                app_name TEXT NOT NULL,
+                window_title TEXT NOT NULL,
+                start_time INTEGER NOT NULL,
+                end_key INTEGER NOT NULL,
+                dur_key INTEGER NOT NULL,
+                PRIMARY KEY (event_type, app_name, window_title, start_time, end_key, dur_key)
+             ) WITHOUT ROWID;
+             DELETE FROM temp.import_seen;
+             INSERT OR IGNORE INTO temp.import_seen
+                SELECT event_type, app_name, window_title, start_time,
+                       COALESCE(end_time, -1), COALESCE(duration, -1)
+                  FROM activity_logs;"
+        ).map_err(|e| format!("import prepare failed: {e}"))?;
         let mut inserted = 0usize;
         for log in backup.logs {
             if !matches!(log.event_type.as_str(), "system" | "app" | "media") {
                 continue;
             }
-            let exists: i64 = tx
-                .query_row(
-                    "SELECT COUNT(*) FROM activity_logs
-                     WHERE event_type=?1 AND app_name=?2 AND window_title=?3 AND start_time=?4
-                       AND COALESCE(end_time,-1)=COALESCE(?5,-1)
-                       AND COALESCE(duration,-1)=COALESCE(?6,-1)",
+            let end_time = match log.duration {
+                Some(duration) => Some(log.start_time.saturating_add(duration.max(0))),
+                None => log.end_time,
+            };
+            let fresh = tx
+                .execute(
+                    "INSERT OR IGNORE INTO temp.import_seen
+                        (event_type, app_name, window_title, start_time, end_key, dur_key)
+                     VALUES(?1,?2,?3,?4,?5,?6)",
                     params![
                         log.event_type,
                         log.app_name,
                         log.window_title,
                         log.start_time,
-                        log.end_time,
+                        end_time,
                         log.duration
                     ],
-                    |r| r.get(0),
                 )
                 .map_err(|e| format!("import lookup failed: {e}"))?;
-            if exists > 0 {
+            if fresh == 0 {
                 continue;
             }
             tx.execute(
@@ -1104,7 +1374,7 @@ impl Db {
                     log.app_name,
                     log.window_title,
                     log.start_time,
-                    log.end_time,
+                    end_time,
                     log.duration,
                     log.friendly_name,
                     log.site,
@@ -1117,6 +1387,11 @@ impl Db {
             )
             .map_err(|e| format!("import insert failed: {e}"))?;
             inserted += 1;
+        }
+        tx.execute_batch(REV_INSERT_TRIGGER)
+            .map_err(|e| format!("import restore trigger failed: {e}"))?;
+        if inserted > 0 {
+            bump_activity_revision(&tx)?;
         }
         for note in backup.review_notes {
             tx.execute(
@@ -1190,11 +1465,17 @@ impl Db {
         }
         harden_file_permissions(Path::new(&sidecar));
 
+        let previous_rev = self.activity_revision();
         let conn = self.conn.lock().unwrap();
         conn.execute("ATTACH DATABASE ?1 AS restore_src", params![from])
             .map_err(|e| format!("cannot attach restore file: {e}"))?;
-        let copy_sql = "PRAGMA foreign_keys = OFF;
+        let previous_plus_one = previous_rev.saturating_add(1);
+        let copy_sql = format!(
+            "PRAGMA foreign_keys = OFF;
             BEGIN IMMEDIATE;
+            DROP TRIGGER IF EXISTS trg_activity_logs_rev_insert;
+            DROP TRIGGER IF EXISTS trg_activity_logs_rev_update;
+            DROP TRIGGER IF EXISTS trg_activity_logs_rev_delete;
             DELETE FROM category_members;
             DELETE FROM categories;
             DELETE FROM activity_logs;
@@ -1207,7 +1488,7 @@ impl Db {
             DELETE FROM site_overrides;
             DELETE FROM series_overrides;
             DELETE FROM archived;
-                DELETE FROM category_rules;
+            DELETE FROM category_rules;
             INSERT INTO activity_logs(id,event_type,app_name,window_title,start_time,end_time,duration,friendly_name,site,site_friendly,category,series,episode,detail,media_kind)
                 SELECT id,event_type,app_name,window_title,start_time,end_time,duration,friendly_name,site,site_friendly,category,series,episode,detail,media_kind FROM restore_src.activity_logs;
             INSERT INTO name_overrides(app_id,friendly) SELECT app_id,friendly FROM restore_src.name_overrides;
@@ -1226,11 +1507,22 @@ impl Db {
             INSERT INTO site_overrides(site,friendly) SELECT site,friendly FROM restore_src.site_overrides;
             INSERT INTO series_overrides(pattern,name) SELECT pattern,name FROM restore_src.series_overrides;
             INSERT INTO archived(kind,target) SELECT kind,target FROM restore_src.archived;
-                INSERT INTO category_rules(id,category,field,pattern,is_regex,priority)
-                    SELECT id,category,field,pattern,is_regex,priority FROM restore_src.category_rules;
+            INSERT INTO category_rules(id,category,field,pattern,is_regex,priority)
+                SELECT id,category,field,pattern,is_regex,priority FROM restore_src.category_rules;
+            UPDATE activity_logs
+               SET end_time = start_time + MAX(duration, 0)
+             WHERE duration IS NOT NULL
+               AND (end_time IS NULL OR end_time != start_time + MAX(duration, 0));
+            INSERT INTO settings(key, value) VALUES('activity_revision', '{previous_plus_one}')
+                ON CONFLICT(key) DO UPDATE
+                SET value = CAST(MAX(CAST(value AS INTEGER), {previous_rev}) + 1 AS TEXT);
+            {REV_INSERT_TRIGGER}
+            {REV_UPDATE_TRIGGER}
+            {REV_DELETE_TRIGGER}
             COMMIT;
-            PRAGMA foreign_keys = ON;";
-        if let Err(err) = conn.execute_batch(copy_sql) {
+            PRAGMA foreign_keys = ON;"
+        );
+        if let Err(err) = conn.execute_batch(&copy_sql) {
             conn.execute_batch("ROLLBACK; PRAGMA foreign_keys = ON;").ok();
             conn.execute("DETACH DATABASE restore_src", []).ok();
             let _ = std::fs::remove_file(&sidecar);
@@ -1266,12 +1558,33 @@ impl Db {
             return 0;
         }
         let cutoff = now - months * 30 * 86_400;
-        let conn = self.conn.lock().unwrap();
-        let deleted = conn
-            .execute("DELETE FROM activity_logs WHERE start_time < ?1", params![cutoff])
-            .unwrap_or(0);
-        if let Err(err) = conn.execute_batch("VACUUM") {
-            eprintln!("rasid-db: vacuum after prune failed: {err}");
+        let mut conn = self.conn.lock().unwrap();
+        let result = (|| -> Result<usize, String> {
+            let tx = conn.transaction().map_err(|e| format!("cannot start prune: {e}"))?;
+            tx.execute_batch("DROP TRIGGER IF EXISTS trg_activity_logs_rev_delete;")
+                .map_err(|e| format!("prune trigger drop failed: {e}"))?;
+            let deleted = tx
+                .execute("DELETE FROM activity_logs WHERE start_time < ?1", params![cutoff])
+                .map_err(|e| format!("prune delete failed: {e}"))?;
+            if deleted > 0 {
+                bump_activity_revision(&tx)?;
+            }
+            tx.execute_batch(REV_DELETE_TRIGGER)
+                .map_err(|e| format!("prune trigger restore failed: {e}"))?;
+            tx.commit().map_err(|e| format!("prune commit failed: {e}"))?;
+            Ok(deleted)
+        })();
+        let deleted = match result {
+            Ok(deleted) => deleted,
+            Err(err) => {
+                eprintln!("rasid-db: prune failed: {err}");
+                return 0;
+            }
+        };
+        if deleted > 0 {
+            if let Err(err) = conn.execute_batch("VACUUM") {
+                eprintln!("rasid-db: vacuum after prune failed: {err}");
+            }
         }
         deleted
     }
@@ -1804,84 +2117,10 @@ impl Db {
         slug: &str,
     ) -> String {
         let conn = self.conn.lock().unwrap();
-        let app_l = app.to_lowercase();
-        let app_hit: Option<String> = conn
-            .prepare(
-                "SELECT c.name FROM category_members m JOIN categories c ON c.id=m.category_id
-                 WHERE m.kind='app' AND ?1 <> '' AND INSTR(?1, LOWER(m.target)) > 0
-                 ORDER BY LENGTH(m.target) DESC LIMIT 1",
-            )
-            .ok()
-            .and_then(|mut stmt| stmt.query_row(params![&app_l], |r| r.get(0)).ok());
-        if let Some(n) = app_hit {
-            return n;
-        }
-        if !site.trim().is_empty() {
-            let s_l = site.trim().to_lowercase();
-            let site_hit: Option<String> = conn
-                .prepare(
-                    "SELECT c.name FROM category_members m JOIN categories c ON c.id=m.category_id
-                     WHERE m.kind='site' AND LOWER(m.target) = ?1 LIMIT 1",
-                )
-                .ok()
-                .and_then(|mut stmt| stmt.query_row(params![&s_l], |r| r.get(0)).ok());
-            if let Some(n) = site_hit {
-                return n;
-            }
-        }
-        let rules: Vec<(String, String, String, i64)> = {
-            let mut out = Vec::new();
-            if let Ok(mut stmt) = conn.prepare(
-                "SELECT category, field, pattern, is_regex FROM category_rules ORDER BY priority ASC, id ASC",
-            ) {
-                if let Ok(rows) = stmt.query_map([], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, i64>(3)?,
-                    ))
-                }) {
-                    for row in rows.flatten() {
-                        out.push(row);
-                    }
-                }
-            }
-            out
+        let Ok(resolver) = CategoryResolver::load(&conn) else {
+            return "أخرى".to_string();
         };
-        let site_l = site.to_lowercase();
-        let title_l = title.to_lowercase();
-        for (category, field, pattern, is_regex) in rules {
-            if category.trim().is_empty() {
-                continue;
-            }
-            let pat_l = pattern.to_lowercase();
-            let hits = if is_regex != 0 {
-                regex::RegexBuilder::new(&pattern)
-                    .case_insensitive(true)
-                    .build()
-                    .map(|re| match field.as_str() {
-                        "app" => re.is_match(&app_l),
-                        "site" => !site_l.is_empty() && re.is_match(&site_l),
-                        _ => re.is_match(title),
-                    })
-                    .unwrap_or(false)
-            } else {
-                match field.as_str() {
-                    "app" => app_l.contains(&pat_l),
-                    "site" => !site_l.is_empty() && site_l.contains(&pat_l),
-                    _ => title_l.contains(&pat_l),
-                }
-            };
-            if hits {
-                return category;
-            }
-        }
-        conn.query_row("SELECT name FROM categories WHERE slug=?1 LIMIT 1", params![slug], |r| r.get(0))
-            .unwrap_or_else(|_| {
-                conn.query_row("SELECT name FROM categories WHERE slug='other'", [], |r| r.get(0))
-                    .unwrap_or_else(|_| "أخرى".to_string())
-            })
+        resolver.resolve(app, site, title, slug)
     }
 
     pub fn get_category_rules(&self) -> Vec<(i64, String, String, String, i64, i64)> {
@@ -2031,22 +2270,22 @@ impl Db {
     }
 
     fn reclassify_all_result(&self) -> Result<(), String> {
-        let rows: Vec<(i64, String, String, String)> = {
-            // ponytail: conn.prepare ضمن التعبير الأخير لا يترجم — الـ Statement يبقى
-            // مقترضاً من الحارس حتى نهاية الكتلة؛ الإنشاء في جملة مستقلة كـ backfill_sites.
+        let (rows, resolver): (Vec<(i64, String, String, String)>, CategoryResolver) = {
             let conn = self.conn.lock().map_err(|_| "database lock poisoned".to_string())?;
+            let resolver = CategoryResolver::load(&conn)?;
             let mut stmt = conn.prepare(
                 "SELECT id, app_name, window_title, category FROM activity_logs
                  WHERE event_type IN ('app','media')"
             ).map_err(|e| format!("reclassify query: {e}"))?;
             let mapped = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
                 .map_err(|e| format!("reclassify query: {e}"))?;
-            mapped.collect::<rusqlite::Result<Vec<_>>>()
-                .map_err(|e| format!("reclassify row: {e}"))?
+            let rows = mapped.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|e| format!("reclassify row: {e}"))?;
+            (rows, resolver)
         };
         let mapped: Vec<(i64, String)> = rows.iter().filter_map(|(id, app, title, old_category)| {
             let e = crate::classifier::enrich(app, title);
-            let name = self.resolve_category_with_title(app, &e.site, title, e.category);
+            let name = resolver.resolve(app, &e.site, title, e.category);
             if name != *old_category { Some((*id, name)) } else { None }
         }).collect();
         if mapped.is_empty() { return Ok(()); }
@@ -2201,6 +2440,35 @@ mod tests {
         assert_eq!(dst.get_timeline(9_000, 9_700).len(), 2);
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(&dst_path);
+    }
+
+    #[test]
+    fn import_normalizes_end_time_dedupes_in_file_and_bumps_revision_once() {
+        let db = tmp_db("import-normalize");
+        let path = std::env::temp_dir().join(format!("rasid-import-norm-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let entry = r#"{"id":0,"event_type":"app","app_name":"editor","window_title":"main.rs","start_time":1000,"end_time":null,"duration":60,"friendly_name":"","site":"","site_friendly":"","category":"productivity","series":"","episode":"","detail":""}"#;
+        std::fs::write(
+            &path,
+            format!(r#"{{"version":1,"exported_at":0,"from":0,"to":2000,"logs":[{entry},{entry}],"review_notes":[]}}"#),
+        )
+        .unwrap();
+        let before = db.activity_revision();
+        assert_eq!(db.import_json(path.to_str().unwrap()).unwrap(), 1);
+        let conn = db.conn.lock().unwrap();
+        let end_time: Option<i64> = conn
+            .query_row("SELECT end_time FROM activity_logs WHERE window_title='main.rs'", [], |r| r.get(0))
+            .unwrap();
+        let insert_trigger: i64 = conn
+            .query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name='trg_activity_logs_rev_insert'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(end_time, Some(1060), "imported closed rows are range-indexable");
+        assert_eq!(insert_trigger, 1, "insert trigger restored after bulk import");
+        drop(conn);
+        assert_eq!(db.activity_revision(), before + 1);
+        assert_eq!(db.import_json(path.to_str().unwrap()).unwrap(), 0);
+        assert_eq!(db.activity_revision(), before + 1);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
@@ -3327,10 +3595,107 @@ mod tests {
         let media_kind: String = conn.query_row(
             "SELECT media_kind FROM activity_logs WHERE window_title='Legacy S01E01 - mpv'",
             [], |r| r.get(0)).unwrap();
-        assert_eq!(version, 1, "schema marker records completed migrations");
+        assert_eq!(version, SCHEMA_VERSION, "schema marker records completed migrations");
         assert_eq!(schema_after, schema_before, "triggers/schema must not be recreated on every open");
         assert_eq!(revision_after, revision_before, "opening must not rewrite activity rows");
         assert_eq!(media_kind, "", "one-time backfills must not run again on current schema");
+        drop(conn);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
+
+    #[test]
+    fn overlap_queries_use_range_and_end_indexes() {
+        let db = tmp_db("range-plan");
+        let conn = db.conn.lock().unwrap();
+        for (cols, extra) in [
+            ("id,start_time,duration,end_time", ""),
+            ("event_type,app_name,category,site,start_time,duration,end_time", "AND event_type != 'system'"),
+            ("series,episode,start_time,duration,end_time", "AND series != '' AND episode != ''"),
+            ("media_kind,series,app_name,window_title,start_time,duration,end_time", "AND media_kind != ''"),
+        ] {
+            let sql = format!("EXPLAIN QUERY PLAN {} SELECT * FROM overlap", overlap_cte(cols, extra));
+            let plan: String = conn
+                .prepare(&sql)
+                .unwrap()
+                .query_map(params![0i64, 1, 2], |r| r.get::<_, String>(3))
+                .unwrap()
+                .filter_map(|r| r.ok())
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(plan.contains("idx_start_time (start_time>? AND start_time<?)"), "range branch: {plan}");
+            assert!(plan.contains("idx_end_time (end_time>?)"), "crossing closed branch: {plan}");
+            assert!(plan.contains("idx_open_start"), "crossing open branch: {plan}");
+            assert!(!plan.contains("SCAN activity_logs"), "no full activity scan: {plan}");
+        }
+    }
+
+    #[test]
+    fn period_queries_obey_range_boundaries_and_open_rows() {
+        let db = tmp_db("range-edges");
+        let mut ev = test_event("editor", "main.rs");
+        ev.category = "إنتاجية";
+        let crossing = db.insert_log(&ev, 1000).expect("insert crossing");
+        db.close_log(crossing, 5000);
+        ev.title = "ends exactly at from".into();
+        let before = db.insert_log(&ev, 1000).expect("insert before");
+        db.close_log(before, 3000);
+        ev.title = "starts at to".into();
+        let edge = db.insert_log(&ev, 4000).expect("insert edge");
+        db.close_log(edge, 4000);
+        ev.title = "open before".into();
+        let open = db.insert_log(&ev, 1000).expect("insert open");
+
+        let rows = db.get_timeline_at(3000, 3999, 3500);
+        let titles: Vec<&str> = rows.iter().map(|r| r.window_title.as_str()).collect();
+        assert!(titles.contains(&"main.rs"));
+        assert!(titles.contains(&"open before"));
+        assert!(!titles.contains(&"starts at to"));
+        assert!(!titles.contains(&"ends exactly at from"));
+        let clipped = rows.iter().find(|r| r.id == crossing).unwrap();
+        assert_eq!((clipped.start_time, clipped.duration), (3000, Some(1000)));
+        let open_row = rows.iter().find(|r| r.id == open).unwrap();
+        assert_eq!((open_row.start_time, open_row.duration), (3000, None));
+        assert_eq!(db.activity_total_at(3000, 3999, 3500), 1500, "1000 crossing + 500 open");
+        let report = db.get_report_at(3000, 3999, "category", 3500);
+        assert_eq!(report, vec![("إنتاجية".to_string(), 1500)]);
+        let earlier = db.get_timeline_at(3000, 3999, 2500);
+        assert!(!earlier.iter().any(|r| r.id == open), "open row not started yet");
+        assert_eq!(db.activity_total_at(3000, 3999, 2500), 1000);
+    }
+
+    #[test]
+    fn version_one_database_upgrades_to_range_indexes() {
+        let path = std::env::temp_dir().join(format!("rasid-{}-v1-upgrade.db", std::process::id()));
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+        drop(Db::open(&path));
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "DROP INDEX IF EXISTS idx_end_time;
+                 DROP INDEX IF EXISTS idx_open_start;
+                 PRAGMA user_version = 1;
+                 INSERT INTO activity_logs(event_type,app_name,window_title,start_time,end_time,duration,category,media_kind)
+                    VALUES('app','editor','legacy',10000,NULL,3600,'إنتاجية','');",
+            ).unwrap();
+        }
+        let db = Db::open(&path);
+        let conn = db.conn.lock().unwrap();
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        let end_time: i64 = conn.query_row(
+            "SELECT end_time FROM activity_logs WHERE window_title='legacy'", [], |r| r.get(0)).unwrap();
+        let idx_end: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_end_time'", [], |r| r.get(0)).unwrap();
+        let idx_open: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_open_start'", [], |r| r.get(0)).unwrap();
+        let trigger: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name='trg_activity_logs_rev_update'", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, 2);
+        assert_eq!(end_time, 13600, "closed rows get an indexable end_time");
+        assert_eq!((idx_end, idx_open, trigger), (1, 1, 1));
         drop(conn);
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
@@ -3486,6 +3851,48 @@ mod tests {
         for path in [db_path, backup_path, export_path, other_path] {
             let _ = std::fs::remove_file(path);
         }
+    }
+
+    #[test]
+    fn prune_bumps_revision_once_and_keeps_delete_trigger() {
+        let db = tmp_db("prune-rev");
+        let now = 10_000_000i64;
+        for i in 0..2 {
+            let id = db.insert_log(&test_event("old", "old"), now - 100 * 86_400 + i * 100).expect("insert log");
+            db.close_log(id, now - 100 * 86_400 + i * 100 + 10);
+        }
+        db.set_retention_months(3);
+        let before = db.activity_revision();
+        assert_eq!(db.prune_logs(now), 2);
+        assert_eq!(db.activity_revision(), before + 1, "bulk prune bumps revision once");
+        let trigger: i64 = db.conn.lock().unwrap()
+            .query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name='trg_activity_logs_rev_delete'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(trigger, 1, "delete trigger restored after prune");
+        let id = db.insert_log(&test_event("new", "new"), now - 10).expect("insert log");
+        db.close_log(id, now);
+        let after = db.activity_revision();
+        assert!(after > before + 1, "new activity still bumps revision");
+    }
+
+    #[test]
+    fn restore_bumps_revision_and_keeps_triggers() {
+        let db = tmp_db("restore-rev");
+        let backup_path = std::env::temp_dir().join(format!("rasid-restore-rev-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&backup_path);
+        db.insert_log(&test_event("src", "src"), 1000).expect("insert log");
+        db.backup_to(backup_path.to_str().unwrap()).unwrap();
+        let before = db.activity_revision();
+        let sidecar = db.restore_from(backup_path.to_str().unwrap(), true).unwrap();
+        assert!(db.activity_revision() > before, "restore invalidates activity caches");
+        let conn = db.conn.lock().unwrap();
+        let triggers: i64 = conn
+            .query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name LIKE 'trg_activity_logs_rev_%'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(triggers, 3, "all revision triggers restored after restore");
+        drop(conn);
+        let _ = std::fs::remove_file(&sidecar);
+        let _ = std::fs::remove_file(&backup_path);
     }
 
     #[test]

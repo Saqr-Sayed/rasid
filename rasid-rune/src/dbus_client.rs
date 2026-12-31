@@ -9,7 +9,7 @@
 //! the new name, then the legacy alias); when the bus is unreachable it falls
 //! back to opening the database directly via [`rasid_core::db`].
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use rasid_core::db::{Category, Db, LogEntry};
 
@@ -230,14 +230,16 @@ macro_rules! call {
                 return v;
             }
         }
-        $local($self.local.as_ref())
+        let __local = $self.local.get();
+        $local(__local.as_ref())
     }};
 }
 
 #[cfg(not(target_os = "linux"))]
 macro_rules! call {
     ($self:expr, $method:ident($($arg:expr),*), $local:expr) => {{
-        $local($self.local.as_ref())
+        let __local = $self.local.get();
+        $local(__local.as_ref())
     }};
 }
 
@@ -280,6 +282,32 @@ pub fn log_to_row(e: &LogEntry) -> Row {
     )
 }
 
+#[derive(Clone)]
+struct LazyLocalDb {
+    db: Arc<OnceLock<Arc<Db>>>,
+}
+
+impl LazyLocalDb {
+    fn empty() -> Self {
+        Self { db: Arc::new(OnceLock::new()) }
+    }
+
+    fn from_db(db: Arc<Db>) -> Self {
+        let slot = OnceLock::new();
+        let _ = slot.set(db);
+        Self { db: Arc::new(slot) }
+    }
+
+    fn get(&self) -> Arc<Db> {
+        self.db.get_or_init(|| Arc::new(Db::new())).clone()
+    }
+
+    #[cfg(test)]
+    fn is_initialized(&self) -> bool {
+        self.db.get().is_some()
+    }
+}
+
 /// Data source: live daemon over D-Bus, or the local database directly.
 #[derive(Clone)]
 pub struct DataClient {
@@ -292,7 +320,7 @@ pub struct DataClient {
     /// subscription blocks and cannot try-then-fallback.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     service: &'static str,
-    local: Arc<Db>,
+    local: LazyLocalDb,
 }
 
 impl DataClient {
@@ -302,10 +330,13 @@ impl DataClient {
     /// Pings [`DAEMON_SERVICE`] first, then [`LEGACY_SERVICE`] so a running
     /// pre-split daemon is still detected.
     pub async fn connect() -> Self {
-        let local = Arc::new(Db::new());
+        let local = LazyLocalDb::empty();
         #[cfg(not(target_os = "linux"))]
         {
-            Self::local(local)
+            Self {
+                service: DAEMON_SERVICE,
+                local,
+            }
         }
         #[cfg(target_os = "linux")]
         {
@@ -346,7 +377,7 @@ impl DataClient {
             #[cfg(target_os = "linux")]
             conn: None,
             service: DAEMON_SERVICE,
-            local: db,
+            local: LazyLocalDb::from_db(db),
         }
     }
 
@@ -488,6 +519,7 @@ impl DataClient {
         }
         }
         self.local
+            .get()
             .get_summary_logs(from, to)
             .into_iter()
             .map(|l| crate::logic::limits::DayLog {
@@ -524,7 +556,7 @@ impl DataClient {
             }
         }
         }
-        self.local.get_timeline(from, to)
+        self.local.get().get_timeline(from, to)
     }
 
     pub async fn search(&self, query: &str) -> Vec<LogEntry> {
@@ -545,7 +577,7 @@ impl DataClient {
             }
         }
         }
-        self.local.search(query)
+        self.local.get().search(query)
     }
 
     pub async fn get_report(&self, from: i64, to: i64, group_by: &str) -> Vec<(String, i64)> {
@@ -771,6 +803,7 @@ impl DataClient {
         }
         }
         self.local
+            .get()
             .categories()
             .iter()
             .map(CategoryInfo::from)
@@ -856,6 +889,15 @@ mod tests {
     }
 
     #[test]
+    fn local_db_stays_unopened_until_first_fallback_query() {
+        let lazy = LazyLocalDb::empty();
+        assert!(!lazy.is_initialized());
+        let c = tmp_client("lazy");
+        assert!(c.local.is_initialized());
+        assert_eq!(c.service, DAEMON_SERVICE);
+    }
+
+    #[test]
     fn row_round_trip_preserves_fields() {
         let entry = LogEntry {
             id: 7,
@@ -894,7 +936,7 @@ mod tests {
     #[tokio::test]
     async fn local_fallback_serves_timeline() {
         let c = tmp_client("timeline");
-        c.local.insert_log(
+        c.local.get().insert_log(
             &LogEvent {
                 event_type: "app",
                 category: "productivity",
@@ -946,7 +988,7 @@ mod tests {
     async fn local_fallback_activity_revision_increments() {
         let c = tmp_client("revision");
         let before = c.activity_revision().await;
-        c.local.insert_log(
+        c.local.get().insert_log(
             &LogEvent {
                 event_type: "app",
                 category: "productivity",

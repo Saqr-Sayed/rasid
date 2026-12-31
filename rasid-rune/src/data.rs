@@ -308,6 +308,45 @@ pub enum Command {
 }
 
 impl Command {
+    /// Commands that change stored activity rows (categories, overrides,
+    /// reclassification) or reports derived from them.
+    fn invalidates_data(&self) -> bool {
+        matches!(
+            self,
+            Command::RenameCategory(..)
+                | Command::DeleteCategory(..)
+                | Command::AddMember(..)
+                | Command::DeleteMember(..)
+                | Command::SetCategoryRule(..)
+                | Command::RemoveCategoryRule(..)
+                | Command::RenameApp(..)
+                | Command::RevertApp(..)
+                | Command::RenameSite(..)
+                | Command::RevertSite(..)
+                | Command::RenameSeries(..)
+        )
+    }
+
+    /// Commands that change the settings-side caches (members, known lists,
+    /// overrides, ignore/archive lists).
+    fn invalidates_settings(&self) -> bool {
+        matches!(
+            self,
+            Command::AddCategory(..)
+                | Command::DeleteCategory(..)
+                | Command::AddMember(..)
+                | Command::DeleteMember(..)
+                | Command::RenameApp(..)
+                | Command::RevertApp(..)
+                | Command::RenameSite(..)
+                | Command::RevertSite(..)
+                | Command::Ignore(..)
+                | Command::Restore(..)
+                | Command::Archive(..)
+                | Command::Unarchive(..)
+        )
+    }
+
     pub async fn apply(self, client: &DataClient) {
         match self {
             Command::SetLang(v) => client.set_setting("lang", &v).await,
@@ -1316,9 +1355,15 @@ async fn apply_msg(
                 _ => {}
             }
             let login_changed = matches!(&cmd, Command::SetLoginItem(_));
+            let settings_changed = cmd.invalidates_settings();
+            let data_changed = cmd.invalidates_data();
             cmd.apply(client).await;
-            cache.invalidate_settings();
-            cache.invalidate_data();
+            if settings_changed {
+                cache.invalidate_settings();
+            }
+            if data_changed {
+                cache.invalidate_data();
+            }
             (login_changed, None)
         }
     }
@@ -2475,6 +2520,74 @@ mod tests {
             PathBuf::from("rasid-daemon")
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn mutations_invalidate_only_affected_caches() {
+        let path = std::env::temp_dir().join(format!("rasid-rune-scope-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let client = DataClient::local(Arc::new(Db::open(&path)));
+        let mut spec = Some(QuerySpec {
+            period: Period::Day,
+            selected_day: 0,
+            week_offset: 0,
+            group: GroupBy::Category,
+            query: String::new(),
+            settings_open: true,
+            analysis_open: false,
+            insights_open: false,
+        });
+        let mut cache = HeavyCache::default();
+        let _ = fetch_snapshot(&client, spec.as_ref().unwrap(), &mut cache).await;
+        assert!(cache.year_loaded && cache.settings_loaded && !cache.settings_stale);
+
+        // Preference and limit commands leave both heavy caches intact.
+        for cmd in [
+            Command::SetSummaryFrequency("daily".into()),
+            Command::SetLang("en".into()),
+            Command::SetLimit("editor".into(), "app".into(), 30),
+            Command::SetLimitSnooze("editor".into(), now_secs() + 60),
+        ] {
+            apply_msg(&client, &mut spec, &mut cache, WorkerMsg::Mutate(cmd)).await;
+            assert!(cache.year_loaded, "logs cache must survive preference/limit command");
+            assert!(!cache.settings_stale, "settings cache must survive preference/limit command");
+        }
+
+        // Ignore only changes settings-side lists.
+        apply_msg(
+            &client,
+            &mut spec,
+            &mut cache,
+            WorkerMsg::Mutate(Command::Ignore("app".into(), "editor".into())),
+        )
+        .await;
+        assert!(cache.settings_stale);
+        assert!(cache.year_loaded);
+
+        let snap = fetch_snapshot(&client, spec.as_ref().unwrap(), &mut cache).await;
+        assert!(!cache.settings_stale);
+        let cat_id = snap.categories[0].id;
+
+        // Overrides and members change activity rows and settings caches.
+        apply_msg(
+            &client,
+            &mut spec,
+            &mut cache,
+            WorkerMsg::Mutate(Command::RenameApp("editor".into(), "Editor Renamed".into())),
+        )
+        .await;
+        assert!(cache.settings_stale && !cache.year_loaded);
+
+        let _ = fetch_snapshot(&client, spec.as_ref().unwrap(), &mut cache).await;
+        apply_msg(
+            &client,
+            &mut spec,
+            &mut cache,
+            WorkerMsg::Mutate(Command::AddMember(cat_id, "app".into(), "testapp".into())),
+        )
+        .await;
+        assert!(cache.settings_stale && !cache.year_loaded);
+        let _ = std::fs::remove_file(&path);
     }
 
 }
