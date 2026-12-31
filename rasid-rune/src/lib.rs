@@ -167,6 +167,7 @@ pub struct State {
     pub export_to: TextEdit,
     pub restore_path: TextEdit,
     pub restore_confirming: bool,
+    pub settings_notice: Option<(String, bool)>,
     // Analysis content tree state.
     pub collapsed_series: HashSet<String>,
     pub editing_series: Option<String>,
@@ -231,6 +232,7 @@ impl Default for State {
             export_to: TextEdit::default(),
             restore_path: TextEdit::default(),
             restore_confirming: false,
+            settings_notice: None,
             collapsed_series: HashSet::new(),
             editing_series: None,
             series_edit: TextEdit::default(),
@@ -541,14 +543,24 @@ impl State {
         self.mutate(Command::SetLimitSchedule(target, kind, minutes, start, end, mask));
     }
 
+    pub fn set_notice(&mut self, key: &str, error: bool) {
+        self.settings_notice = Some((key.to_string(), error));
+    }
+
+    pub fn clear_notice(&mut self) {
+        self.settings_notice = None;
+    }
+
     pub fn add_goal(&mut self) {
         let raw = self.goal_target.text.trim().to_string();
-        let Some(minutes) = self.goal_minutes.text.trim().parse::<i64>().ok().filter(|m| *m > 0) else {
-            return;
-        };
         if raw.is_empty() {
+            self.set_notice("settings.goals.errorTarget", true);
             return;
         }
+        let Some(minutes) = self.goal_minutes.text.trim().parse::<i64>().ok().filter(|m| *m > 0) else {
+            self.set_notice("settings.goals.errorMinutes", true);
+            return;
+        };
         let target = if self.goal_kind == "site" { raw.to_lowercase() } else { raw };
         let goal = Goal {
             target: target.clone(),
@@ -562,6 +574,7 @@ impl State {
         }
         self.goal_target.replace_text("");
         self.goal_minutes.replace_text("");
+        self.set_notice("settings.goals.saved", false);
         self.mutate(Command::SetGoal(
             target,
             self.goal_kind.clone(),
@@ -582,8 +595,10 @@ impl State {
         let category = self.rule_category.text.trim().to_string();
         let pattern = self.rule_pattern.text.trim().to_string();
         if category.is_empty() || pattern.is_empty() {
+            self.set_notice("settings.rules.errorRequired", true);
             return;
         }
+        self.clear_notice();
         let priority = self.rule_priority.text.trim().parse::<i64>().unwrap_or(0);
         let is_regex = if self.rule_regex { 1 } else { 0 };
         let id = -(self.snapshot.category_rules.len() as i64) - 1;
@@ -626,55 +641,93 @@ impl State {
 
     pub fn backup_database(&mut self) {
         let path = self.backup_path.text.trim().to_string();
-        if !path.is_empty() {
-            self.mutate(Command::BackupDatabase(path));
+        if path.is_empty() {
+            self.set_notice("settings.data.error.emptyBackup", true);
+            return;
         }
+        self.set_notice("settings.data.notice.started", false);
+        self.mutate(Command::BackupDatabase(path));
     }
 
-    fn export_range(&self) -> Option<(i64, i64)> {
+    fn export_range(&self) -> Result<(i64, i64), &'static str> {
         let week = if self.snapshot.week_start > 0 {
             self.snapshot.week_start
         } else {
             dates::start_of_day(now_secs())
         };
-        let from = dates::parse_date_bound(&self.export_from.text, false).unwrap_or(week);
-        let to = dates::parse_date_bound(&self.export_to.text, true).unwrap_or_else(|| {
+        let from_text = self.export_from.text.trim();
+        let from = if from_text.is_empty() {
+            week
+        } else {
+            dates::parse_date_bound(from_text, false)
+                .ok_or("settings.data.error.invalidDate")?
+        };
+        let to_text = self.export_to.text.trim();
+        let to = if to_text.is_empty() {
             let days = dates::days_of_week(0);
             dates::day_range(days[6]).1
-        });
-        (to >= from).then_some((from, to))
+        } else {
+            dates::parse_date_bound(to_text, true)
+                .ok_or("settings.data.error.invalidDate")?
+        };
+        if to < from {
+            return Err("settings.data.error.invalidRange");
+        }
+        Ok((from, to))
     }
 
     pub fn export_csv(&mut self) {
         let path = self.export_path.text.trim().to_string();
         if path.is_empty() {
+            self.set_notice("settings.data.error.emptyExport", true);
             return;
         }
-        let Some((from, to)) = self.export_range() else { return };
+        let (from, to) = match self.export_range() {
+            Ok(range) => range,
+            Err(key) => {
+                self.set_notice(key, true);
+                return;
+            }
+        };
+        self.set_notice("settings.data.notice.started", false);
         self.mutate(Command::ExportCsv(path, from, to));
     }
 
     pub fn export_json(&mut self) {
         let path = self.json_path.text.trim().to_string();
         if path.is_empty() {
+            self.set_notice("settings.data.error.emptyJson", true);
             return;
         }
-        let Some((from, to)) = self.export_range() else { return };
+        let (from, to) = match self.export_range() {
+            Ok(range) => range,
+            Err(key) => {
+                self.set_notice(key, true);
+                return;
+            }
+        };
+        self.set_notice("settings.data.notice.started", false);
         self.mutate(Command::ExportJson(path, from, to));
     }
 
     pub fn import_json(&mut self) {
         let path = self.json_path.text.trim().to_string();
-        if !path.is_empty() {
-            self.mutate(Command::ImportJson(path));
-            self.refresh();
+        if path.is_empty() {
+            self.set_notice("settings.data.error.emptyImport", true);
+            return;
         }
+        self.set_notice("settings.data.notice.started", false);
+        self.mutate(Command::ImportJson(path));
+        self.refresh();
     }
 
     pub fn prepare_restore(&mut self) {
-        if !self.restore_path.text.trim().is_empty() {
-            self.restore_confirming = true;
+        if self.restore_path.text.trim().is_empty() {
+            self.set_notice("settings.data.error.emptyRestore", true);
+            return;
         }
+        self.clear_notice();
+        self.restore_confirming = true;
     }
 
     pub fn cancel_restore(&mut self) {
@@ -687,10 +740,13 @@ impl State {
         }
         self.restore_confirming = false;
         let path = self.restore_path.text.trim().to_string();
-        if !path.is_empty() {
-            self.mutate(Command::RestoreDatabase(path, true));
-            self.refresh();
+        if path.is_empty() {
+            self.set_notice("settings.data.error.emptyRestore", true);
+            return;
         }
+        self.set_notice("settings.data.notice.started", false);
+        self.mutate(Command::RestoreDatabase(path, true));
+        self.refresh();
     }
 
     pub fn set_retention(&mut self, months: i64) {
@@ -1241,6 +1297,59 @@ mod tests {
             s.nav_prev();
         }
         assert_eq!(s.week_offset, 7);
+    }
+
+    #[test]
+    fn settings_actions_report_validation_and_submit_valid_requests() {
+        let mut s = State::default();
+        s.backup_database();
+        assert_eq!(s.settings_notice.as_ref().map(|(k, e)| (k.as_str(), *e)),
+            Some(("settings.data.error.emptyBackup", true)));
+        s.export_csv();
+        assert_eq!(s.settings_notice.as_ref().map(|(k, e)| (k.as_str(), *e)),
+            Some(("settings.data.error.emptyExport", true)));
+        s.import_json();
+        assert_eq!(s.settings_notice.as_ref().map(|(k, e)| (k.as_str(), *e)),
+            Some(("settings.data.error.emptyImport", true)));
+        s.prepare_restore();
+        assert_eq!(s.settings_notice.as_ref().map(|(k, e)| (k.as_str(), *e)),
+            Some(("settings.data.error.emptyRestore", true)));
+
+        s.add_goal();
+        assert_eq!(s.settings_notice.as_ref().map(|(k, e)| (k.as_str(), *e)),
+            Some(("settings.goals.errorTarget", true)));
+        s.goal_target.replace_text("firefox");
+        s.add_goal();
+        assert_eq!(s.settings_notice.as_ref().map(|(k, e)| (k.as_str(), *e)),
+            Some(("settings.goals.errorMinutes", true)));
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        s.worker_tx = Some(tx);
+        s.backup_path.replace_text("/tmp/backup.db");
+        s.backup_database();
+        assert_eq!(s.settings_notice.as_ref().map(|(_, e)| *e), Some(false));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(crate::data::WorkerMsg::Mutate(crate::data::Command::BackupDatabase(_)))
+        ));
+        s.export_path.replace_text("/tmp/export.csv");
+        s.export_from.replace_text("2026-12-10");
+        s.export_to.replace_text("2026-12-01");
+        s.export_csv();
+        assert_eq!(s.settings_notice.as_ref().map(|(k, e)| (k.as_str(), *e)),
+            Some(("settings.data.error.invalidRange", true)));
+        s.export_from.replace_text("not-a-date");
+        s.export_csv();
+        assert_eq!(s.settings_notice.as_ref().map(|(k, e)| (k.as_str(), *e)),
+            Some(("settings.data.error.invalidDate", true)));
+        s.export_from.replace_text("2026-12-01");
+        s.export_to.replace_text("2026-12-10");
+        s.export_csv();
+        assert_eq!(s.settings_notice.as_ref().map(|(_, e)| *e), Some(false));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(crate::data::WorkerMsg::Mutate(crate::data::Command::ExportCsv(_, _, _)))
+        ));
     }
 
     #[test]

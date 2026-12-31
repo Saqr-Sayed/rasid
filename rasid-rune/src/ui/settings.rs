@@ -181,8 +181,10 @@ fn save_cat_rename(s: &mut State, id: i64) {
         .map(|e| e.text.trim().to_string())
         .unwrap_or_default();
     if name.is_empty() {
+        s.set_notice("settings.categories.errorName", true);
         return;
     }
+    s.clear_notice();
     s.cat_edits.remove(&key);
     s.mutate(Command::RenameCategory(id, name));
     s.refresh();
@@ -196,8 +198,10 @@ fn save_cat_color(s: &mut State, id: i64) {
         .map(|e| e.text.trim().to_string())
         .unwrap_or_default();
     if parse_hex(&color).is_none() {
+        s.set_notice("settings.categories.errorColor", true);
         return;
     }
+    s.clear_notice();
     s.cat_edits.remove(&key);
     s.mutate(Command::RecolorCategory(id, color));
     s.refresh();
@@ -206,14 +210,19 @@ fn save_cat_color(s: &mut State, id: i64) {
 fn add_category(s: &mut State) {
     let name = s.add_cat_name.text.trim().to_string();
     if name.is_empty() {
+        s.set_notice("settings.categories.errorName", true);
         return;
     }
     let color = s.add_cat_color.text.trim().to_string();
-    let color = if parse_hex(&color).is_some() {
+    let color = if color.is_empty() {
+        "#8c8199".to_string()
+    } else if parse_hex(&color).is_some() {
         color
     } else {
-        "#8c8199".to_string()
+        s.set_notice("settings.categories.errorColor", true);
+        return;
     };
+    s.clear_notice();
     s.add_cat_name.replace_text("");
     s.add_cat_color.replace_text("");
     s.mutate(Command::AddCategory(name, color));
@@ -228,8 +237,10 @@ fn add_member(s: &mut State, id: i64) {
         .map(|e| e.text.trim().to_string())
         .unwrap_or_default();
     if target.is_empty() {
+        s.set_notice("settings.categories.errorMember", true);
         return;
     }
+    s.clear_notice();
     let kind = if s.member_site.contains(&id.to_string()) {
         "site"
     } else {
@@ -248,8 +259,10 @@ fn rename_row(s: &mut State, kind: &str, target: &str) {
         .map(|e| e.text.trim().to_string())
         .unwrap_or_default();
     if name.is_empty() {
+        s.set_notice("settings.lists.errorRename", true);
         return;
     }
+    s.clear_notice();
     s.row_edits.remove(&key);
     if kind == "app" {
         s.mutate(Command::RenameApp(target.to_string(), name));
@@ -267,8 +280,10 @@ fn set_limit_row(s: &mut State, kind: &str, target: &str) {
         .and_then(|e| e.text.trim().parse::<i64>().ok())
         .filter(|m| *m > 0);
     let Some(mins) = mins else {
+        s.set_notice("settings.lists.errorLimit", true);
         return;
     };
+    s.clear_notice();
     s.row_edits.remove(&key);
     s.mutate(Command::SetLimit(
         target.to_string(),
@@ -286,6 +301,7 @@ fn categorize_row(s: &mut State, kind: &str, target: &str) {
         .map(|e| e.text.trim().to_string())
         .unwrap_or_default();
     if name.is_empty() {
+        s.set_notice("settings.lists.errorCategory", true);
         return;
     }
     let lang = s.lang();
@@ -299,8 +315,10 @@ fn categorize_row(s: &mut State, kind: &str, target: &str) {
         })
         .map(|c| c.id);
     let Some(id) = id else {
+        s.set_notice("settings.lists.errorCategory", true);
         return;
     };
+    s.clear_notice();
     s.row_edits.remove(&key);
     s.mutate(Command::AddMember(id, kind.to_string(), target.to_string()));
     s.refresh();
@@ -2574,7 +2592,7 @@ pub fn page(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
         SettingsTab::Categories => categories_section(s, p, lang, dark),
         SettingsTab::Lists => lists_section(s, p, lang),
     };
-    let body = col()
+    let mut body = col()
         .key("settings-body")
         .w_full()
         .grow(1.0)
@@ -2582,8 +2600,26 @@ pub fn page(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
         .min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: false })
         .gap(14.0)
-        .padding(2.0)
-        .child(active);
+        .padding(2.0);
+    if let Some((key, is_error)) = &s.settings_notice {
+        body = body.child(
+            row()
+                .key("settings-notice")
+                .w_full()
+                .padding(10.0)
+                .radius(10.0)
+                .fill(if *is_error { p.danger_soft } else { p.surface_soft })
+                .border(1.0, if *is_error { p.danger.alpha(0.4) } else { p.border })
+                .child(
+                    text(t(lang, key))
+                        .key("settings-notice-text")
+                        .font(common::style(12.5, 700.0))
+                        .color(if *is_error { p.danger } else { p.positive })
+                        .wrap(),
+                ),
+        );
+    }
+    let body = body.child(active);
 
     row()
         .key("settings-layout")
