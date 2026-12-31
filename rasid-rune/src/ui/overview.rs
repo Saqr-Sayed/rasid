@@ -7,7 +7,7 @@ use rune::{Color, Cursor, El, GrowthSpec, LineCap, ScrollSpec, Shape, canvas, co
 
 use super::common;
 use crate::data::TimelineRow;
-use crate::i18n::{category_label, event_label, t, tf, Lang};
+use crate::i18n::{category_label, event_label, t, t_count, tf, Lang};
 use crate::logic::dates;
 use crate::logic::format::{event_duration, format_duration_lang};
 use crate::logic::overview::ComputedOverview;
@@ -642,11 +642,7 @@ fn chart(
 const PREVIEW_ROW_ESTIMATE: f32 = 56.0;
 
 fn timeline_preview(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
-    let count_label = tf(
-        lang,
-        "timeline.eventCount",
-        &[("n", &s.snapshot.logs.len().to_string())],
-    );
+    let count_label = t_count(lang, "timeline.eventCount", s.snapshot.logs.len() as i64);
     let header = col()
         .key("ov-timeline-head")
         .w_full()

@@ -890,15 +890,27 @@ fn categories_section(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
         );
     } else {
         for (id, category, field, pattern, is_regex, priority) in &s.snapshot.category_rules {
+            let category_label = crate::i18n::category_label(lang, category);
+            let field_label = t(lang, match field.as_str() {
+                "app" => "settings.rules.field.app",
+                "site" => "settings.rules.field.site",
+                _ => "settings.rules.field.title",
+            });
+            let mode_label = t(lang, if *is_regex != 0 {
+                "settings.rules.mode.regex"
+            } else {
+                "settings.rules.mode.keyword"
+            });
+            let pattern_label = format!("\u{2066}{pattern}\u{2069}");
             let summary = tf(
                 lang,
                 "settings.rules.summary",
                 &[
-                    ("category", category),
-                    ("field", field),
-                    ("pattern", pattern),
+                    ("category", &category_label),
+                    ("field", &field_label),
+                    ("pattern", &pattern_label),
                     ("priority", &priority.to_string()),
-                    ("mode", if *is_regex != 0 { "regex" } else { "keyword" }),
+                    ("mode", &mode_label),
                 ],
             );
             let id_c = *id;

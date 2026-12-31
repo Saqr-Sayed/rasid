@@ -182,23 +182,84 @@ pub fn should_notify(last_ms: i64, now_ms: i64) -> bool {
     now_ms - last_ms > NOTIFY_THROTTLE_MS
 }
 
+fn schedule_segments(start: i64, end: i64, rule: &LimitRule) -> Vec<(i64, i64)> {
+    if end <= start {
+        return Vec::new();
+    }
+    let (sm, em) = schedule_window(rule);
+    let mut day = dates::date_of(start) - Duration::days(1);
+    let last = dates::date_of(end);
+    let mut out = Vec::new();
+    while day <= last {
+        if rule.applies_dow(dates::dow_of_date(day)) {
+            let day_mid = dates::midnight_ts(day);
+            let s = start.max(day_mid + sm * 60);
+            let e = end.min(day_mid + em * 60);
+            if e > s {
+                out.push((s, e));
+            }
+        }
+        day += Duration::days(1);
+    }
+    out
+}
+
+fn merge_intervals(mut spans: Vec<(i64, i64)>) -> Vec<(i64, i64)> {
+    spans.sort_unstable();
+    let mut merged: Vec<(i64, i64)> = Vec::new();
+    for (start, end) in spans {
+        if let Some(last) = merged.last_mut() {
+            if start <= last.1 {
+                last.1 = last.1.max(end);
+                continue;
+            }
+        }
+        merged.push((start, end));
+    }
+    merged
+}
+
+fn rule_usage_spans(logs: &[DayLog], rule: &LimitRule, now_sec: i64) -> Vec<(i64, i64)> {
+    let mut spans = Vec::new();
+    for l in logs.iter().filter(|l| log_matches(rule, l)) {
+        let d = event_duration(l.start_time, l.duration, now_sec).max(0);
+        spans.extend(schedule_segments(l.start_time, l.start_time + d, rule));
+    }
+    merge_intervals(spans)
+}
+
 /// Total seconds over today's limits, capped at the day's total.
+/// Overlapping rules share the union of their overage spans instead of double counting.
 pub fn day_overage(logs: &[DayLog], limits: &[LimitRule], now_sec: i64) -> i64 {
     let day_total: i64 = logs
         .iter()
         .filter(|l| l.event_type != "system")
         .map(|l| event_duration(l.start_time, l.duration, now_sec).max(0))
         .sum();
-    let mut over = 0i64;
+    let mut overage_spans = Vec::new();
     for rule in limits {
         if rule.minutes <= 0 {
             continue;
         }
         let used = rule_used_secs(logs, rule, now_sec);
-        if used > rule.minutes * 60 {
-            over += used - rule.minutes * 60;
+        if used <= rule.minutes * 60 {
+            continue;
+        }
+        let mut remaining = rule.minutes * 60;
+        for (start, end) in rule_usage_spans(logs, rule, now_sec) {
+            let len = end - start;
+            if remaining >= len {
+                remaining -= len;
+            } else {
+                let over_start = start + remaining;
+                remaining = 0;
+                if end > over_start {
+                    overage_spans.push((over_start, end));
+                }
+            }
         }
     }
+    let over: i64 = merge_intervals(overage_spans).iter().map(|(s, e)| e - s).sum();
     over.min(day_total)
 }
 
@@ -282,7 +343,12 @@ pub fn limit_streaks(
                 continue;
             }
             let used = rule_used_on_day(logs, rule, day, now_sec);
-            if used > 0 && used <= rule.minutes * 60 {
+            if used == 0 {
+                // Zero-use days do not count and today is still in progress.
+                day = dates::add_days(day, -1);
+                continue;
+            }
+            if used <= rule.minutes * 60 {
                 streak += 1;
                 day = dates::add_days(day, -1);
             } else {
@@ -447,6 +513,30 @@ mod tests {
         assert_eq!(parse_time_minute("25:00"), None);
         assert_eq!(parse_time_minute("12:60"), None);
         assert_eq!(parse_time_minute("abc"), None);
+    }
+
+    #[test]
+    fn overage_unions_overlapping_rules() {
+        let mut l = log("firefox", "تصفح", 7200);
+        l.start_time = ts(2026, 10, 10, 10, 0);
+        let now = ts(2026, 10, 10, 12, 0);
+        let limits = vec![rule("firefox", "app", 60), rule("تصفح", "category", 60)];
+        assert_eq!(day_overage(&[l], &limits, now), 3600, "overlapping rules share overage hour");
+    }
+
+    #[test]
+    fn streaks_treat_zero_usage_as_pending_not_break() {
+        let week_start = ts(2026, 10, 10, 0, 0);
+        let now = ts(2026, 10, 12, 15, 0);
+        let limits = vec![rule("firefox", "app", 60)];
+        let mut yesterday = log("firefox", "تصفح", 30 * 60);
+        yesterday.start_time = ts(2026, 10, 11, 10, 0);
+        let streaks = limit_streaks(&[yesterday.clone()], &limits, week_start, now);
+        assert_eq!(streaks[0].streak, 1, "today still in progress");
+        let mut today = log("firefox", "تصفح", 10 * 60);
+        today.start_time = ts(2026, 10, 12, 10, 0);
+        let streaks = limit_streaks(&[today.clone(), yesterday], &limits, week_start, now);
+        assert_eq!(streaks[0].streak, 2);
     }
 
     #[test]

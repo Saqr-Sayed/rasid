@@ -242,6 +242,8 @@
   "settings.rules.patternPlaceholder": "كلمة أو تعبير نمطي",
   "settings.rules.priorityPlaceholder": "الأولوية",
   "settings.rules.regex": "تعبير نمطي",
+  "settings.rules.mode.keyword": "كلمة مفتاحية",
+  "settings.rules.mode.regex": "تعبير نمطي",
   "settings.rules.add": "إضافة قاعدة",
   "settings.rules.empty": "لا قواعد مخصصة بعد",
   "settings.rules.remove": "حذف",

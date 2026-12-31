@@ -242,6 +242,8 @@
   "settings.rules.patternPlaceholder": "Keyword or regex",
   "settings.rules.priorityPlaceholder": "Priority",
   "settings.rules.regex": "Regex",
+  "settings.rules.mode.keyword": "Keyword",
+  "settings.rules.mode.regex": "Regex",
   "settings.rules.add": "Add rule",
   "settings.rules.empty": "No custom rules yet",
   "settings.rules.remove": "Remove",

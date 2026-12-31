@@ -1,6 +1,6 @@
 use chrono::{Local, TimeZone};
 use rune::tok::type_;
-use rune::{Color, Cursor, El, TextEdit, TextStyle, col, el, text, text_input};
+use rune::{Color, Cursor, Direction, El, TextEdit, TextStyle, col, el, text, text_input};
 
 use crate::theme::Palette;
 
@@ -72,6 +72,7 @@ pub fn keycap(keys: &str, p: Palette) -> El {
         .border(1.0, p.border)
         .child(
             text(keys.to_string())
+                .dir(Direction::Ltr)
                 .font(style(10.5, 700.0))
                 .color(p.ink_muted),
         )

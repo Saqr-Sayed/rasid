@@ -38,6 +38,11 @@ pub fn start_of_day(ts: i64) -> i64 {
     midnight_ts(date_of(ts))
 }
 
+/// Elapsed days in the current Saturday→Friday week (1..=7).
+pub fn elapsed_week_days(now: i64) -> i64 {
+    (dow(now) as i64 + 1).clamp(1, 7)
+}
+
 /// Local midnight `days` calendar days after the day containing `ts`.
 pub(crate) fn add_days(ts: i64, days: i64) -> i64 {
     midnight_ts(date_of(ts) + chrono::Duration::days(days))
@@ -127,6 +132,13 @@ mod tests {
     fn dow_sunday_is_one_and_friday_is_six() {
         assert_eq!(dow(ts(2026, 10, 11, 12, 0)), 1);
         assert_eq!(dow(ts(2026, 10, 9, 12, 0)), 6);
+    }
+
+    #[test]
+    fn elapsed_week_days_runs_one_to_seven() {
+        assert_eq!(elapsed_week_days(ts(2026, 10, 10, 12, 0)), 1);
+        assert_eq!(elapsed_week_days(ts(2026, 10, 12, 12, 0)), 3);
+        assert_eq!(elapsed_week_days(ts(2026, 10, 16, 23, 0)), 7);
     }
 
     #[test]

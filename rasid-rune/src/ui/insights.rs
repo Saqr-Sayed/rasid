@@ -6,6 +6,7 @@ use rune::{Color, Direction, El, GrowthSpec, ScrollSpec, col, el, row, text};
 
 use super::common;
 use crate::i18n::{category_label, num, t, t_count, tf, tf_count, Lang};
+use crate::logic::dates;
 use crate::logic::format::{event_duration, format_duration_lang};
 use crate::theme::Palette;
 
@@ -666,7 +667,8 @@ pub fn page(s: &crate::State, p: Palette, lang: Lang) -> El {
     } else {
         p.positive
     };
-    let daily_avg = format_duration_lang(lang, Some(week_total / 7));
+    let elapsed_days = dates::elapsed_week_days(s.snapshot.now).max(1);
+    let daily_avg = format_duration_lang(lang, Some(week_total / elapsed_days));
     let prev_text = if ins.prev_week_total > 0 {
         format_duration_lang(lang, Some(prev_total))
     } else {
@@ -882,7 +884,7 @@ pub fn page(s: &crate::State, p: Palette, lang: Lang) -> El {
             p,
         ));
 
-    let per_day_num = num(lang, ((ins.switches as f32) / 7.0).round() as i64);
+    let per_day_num = num(lang, ((ins.switches as f32) / elapsed_days as f32).round() as i64);
     let per_day_text = tf(lang, "insights.perDayValue", &[("n", &per_day_num)]);
     let compact = row()
         .w_full()

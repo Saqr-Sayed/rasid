@@ -108,9 +108,13 @@ pub fn compute_goal_progress(
             while day >= earliest {
                 let day_end = dates::add_days(day, 1);
                 let used_day = usage_between(logs, goal, day, day_end, now_sec);
-                let day_met = if goal.is_min() { used_day >= daily_target } else { used_day <= daily_target };
-                if day == today && goal.is_min() && !day_met {
-                    // Today is still in progress; don't break a min-goal streak yet.
+                let day_met = if goal.is_min() {
+                    used_day >= daily_target
+                } else {
+                    used_day > 0 && used_day <= daily_target
+                };
+                if day == today && (goal.is_min() && !day_met || !goal.is_min() && used_day == 0) {
+                    // Today is still in progress; don't break a min-goal or unused max-goal streak yet.
                     day = dates::add_days(day, -1);
                     continue;
                 }
@@ -188,6 +192,18 @@ mod tests {
         let progress = compute_goal_progress(&logs, &goals, week_start, now);
         assert_eq!(progress[0].streak, 2, "today is still in progress");
         assert!(!progress[0].met);
+    }
+
+    #[test]
+    fn max_goal_does_not_count_zero_use_days() {
+        let week_start = ts(2026, 10, 10, 0, 0);
+        let now = ts(2026, 10, 12, 12, 0);
+        let goals = vec![Goal { target: "firefox".into(), kind: "app".into(), minutes: 420, direction: "max".into() }];
+        assert_eq!(compute_goal_progress(&[], &goals, week_start, now)[0].streak, 0);
+        let logs = vec![log("firefox", "", "browsing", ts(2026, 10, 11, 10, 0), 30 * 60)];
+        assert_eq!(compute_goal_progress(&logs, &goals, week_start, now)[0].streak, 1);
+        let logs = vec![log("firefox", "", "browsing", ts(2026, 10, 12, 10, 0), 90 * 60)];
+        assert_eq!(compute_goal_progress(&logs, &goals, week_start + 2 * 86400, now)[0].streak, 0);
     }
 
     #[test]

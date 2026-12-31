@@ -1769,7 +1769,7 @@ impl Db {
         // تطبيق رجعي فوري بنمط set_site_override: LIKE غير حساس لحالة الأحرف
         // للنص اللاتيني؛ العربية بلا حالة — سقف موثّق.
         self.conn.lock().unwrap().execute(
-            "UPDATE activity_logs SET series=?2 WHERE window_title LIKE '%'||?1||'%'",
+            "UPDATE activity_logs SET series=?2 WHERE instr(lower(window_title), lower(?1)) > 0",
             params![pattern, name],
         ).ok();
     }
@@ -1794,7 +1794,7 @@ impl Db {
         if title.is_empty() { return; }
         self.remove_series_override(title);
         self.conn.lock().unwrap().execute(
-            "UPDATE activity_logs SET series='' WHERE window_title LIKE '%'||?1||'%'",
+            "UPDATE activity_logs SET series='' WHERE instr(lower(window_title), lower(?1)) > 0",
             params![title],
         ).ok();
     }
@@ -3666,6 +3666,26 @@ mod tests {
         db.rename_series("مفقود", "س");     // old غير موجود — لا خطأ
         db.rename_series("س", "س");         // old == new — لا خطأ
         db.rename_series("س", "");          // new فارغ — لا خطأ
+    }
+
+    #[test]
+    fn series_override_treats_wildcards_literally() {
+        let db = tmp_db("series-wild");
+        let ev = |title: &'static str| LogEvent {
+            event_type: "media", category: "وسائط", media_kind: "watching", friendly: "",
+            site: "", site_friendly: "", series: "", episode: "", app: "mpv.desktop", title,
+        };
+        let a = db.insert_log(&ev("They a_b"), 1000).expect("insert log");
+        db.close_log(a, 1100);
+        let b = db.insert_log(&ev("They axb"), 2000).expect("insert log");
+        db.close_log(b, 2100);
+        db.set_series_override("a_b", "Literal");
+        let rows = db.get_timeline(0, 9999);
+        let series = |t: &str| rows.iter().find(|r| r.window_title == t).unwrap().series.clone();
+        assert_eq!(series("They a_b"), "Literal");
+        assert_eq!(series("They axb"), "", "underscore is literal, not SQL wildcard");
+        db.clear_series("a_b");
+        assert!(db.get_timeline(0, 9999).iter().all(|r| r.series.is_empty()));
     }
 
     #[test]

@@ -706,7 +706,7 @@ pub async fn fetch_snapshot(
     let (m_from, m_to) = dates::month_range(sel_mid);
     let (nm_from, nm_to) = dates::month_range(now);
     let (y_from, y_to) = dates::year_range(sel_mid);
-    let (h_from, _) = dates::day_range(dates::days_of_week(8)[0]);
+    let (h_from, _) = dates::day_range(dates::days_of_week(7)[0]);
     let (_, h_to) = dates::day_range(dates::days_of_week(1)[6]);
     let prev_week = dates::days_of_week(1);
     let (i_from, _) = dates::day_range(prev_week[0]);
