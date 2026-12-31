@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::classifier::{builtin_name, short_name};
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 const REV_INSERT_TRIGGER: &str = "CREATE TRIGGER IF NOT EXISTS trg_activity_logs_rev_insert
 AFTER INSERT ON activity_logs BEGIN
@@ -40,6 +40,59 @@ AFTER DELETE ON activity_logs BEGIN
     INSERT INTO settings(key, value) VALUES('activity_revision', '1')
     ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);
 END;";
+
+const FTS_COLUMNS: [&str; 9] = [
+    "window_title",
+    "app_name",
+    "friendly_name",
+    "site",
+    "site_friendly",
+    "category",
+    "series",
+    "episode",
+    "detail",
+];
+
+fn fts_body(prefix: &str) -> String {
+    FTS_COLUMNS
+        .iter()
+        .map(|col| format!("COALESCE({prefix}.{col}, '')"))
+        .collect::<Vec<_>>()
+        .join(" || char(31) || ")
+}
+
+fn fts_phrase(text: &str) -> String {
+    format!("\"{}\"", text.replace('"', "\"\""))
+}
+
+fn fts_triggers_sql() -> String {
+    let update_cols = FTS_COLUMNS.join(",");
+    let body = fts_body("NEW");
+    format!(
+        "DROP TRIGGER IF EXISTS trg_activity_logs_fts_insert;
+         CREATE TRIGGER trg_activity_logs_fts_insert AFTER INSERT ON activity_logs BEGIN
+             INSERT INTO activity_logs_fts(rowid, body) VALUES (NEW.id, {body});
+         END;
+         DROP TRIGGER IF EXISTS trg_activity_logs_fts_update;
+         CREATE TRIGGER trg_activity_logs_fts_update AFTER UPDATE OF {update_cols} ON activity_logs BEGIN
+             DELETE FROM activity_logs_fts WHERE rowid = OLD.id;
+             INSERT INTO activity_logs_fts(rowid, body) VALUES (NEW.id, {body});
+         END;
+         DROP TRIGGER IF EXISTS trg_activity_logs_fts_delete;
+         CREATE TRIGGER trg_activity_logs_fts_delete AFTER DELETE ON activity_logs BEGIN
+             DELETE FROM activity_logs_fts WHERE rowid = OLD.id;
+         END;"
+    )
+}
+
+fn fts_rebuild_sql() -> String {
+    format!(
+        "DELETE FROM activity_logs_fts;
+         INSERT INTO activity_logs_fts(rowid, body)
+         SELECT activity_logs.id, {} FROM activity_logs;",
+        fts_body("activity_logs")
+    )
+}
 
 fn bump_activity_revision(conn: &Connection) -> Result<(), String> {
     conn.execute(
@@ -636,6 +689,18 @@ impl Db {
                         ON activity_logs(id) WHERE end_time IS NULL;"
                 ).map_err(|e| format!("migrate open-row index: {e}"))?;
             }
+            if version < 5 {
+                conn.execute_batch(
+                    "CREATE INDEX IF NOT EXISTS idx_app_name ON activity_logs(app_name);
+                     CREATE INDEX IF NOT EXISTS idx_site_lower ON activity_logs(lower(site));
+                     CREATE VIRTUAL TABLE IF NOT EXISTS activity_logs_fts
+                        USING fts5(body, tokenize='trigram');"
+                ).map_err(|e| format!("migrate search indexes: {e}"))?;
+                conn.execute_batch(&fts_triggers_sql())
+                    .map_err(|e| format!("migrate search triggers: {e}"))?;
+                conn.execute_batch(&fts_rebuild_sql())
+                    .map_err(|e| format!("build search index: {e}"))?;
+            }
             (version < 1, version < SCHEMA_VERSION)
         };
         let was_seeded = self.seed_if_empty()?;
@@ -870,17 +935,25 @@ impl Db {
             format!("%{escaped}%")
         };
         if !text.is_empty() {
-            where_parts.push(
-                "(window_title LIKE ? ESCAPE '\\' OR app_name LIKE ? ESCAPE '\\' \
-                  OR friendly_name LIKE ? ESCAPE '\\' OR site LIKE ? ESCAPE '\\' \
-                  OR site_friendly LIKE ? ESCAPE '\\' OR category LIKE ? ESCAPE '\\' \
-                  OR series LIKE ? ESCAPE '\\' OR episode LIKE ? ESCAPE '\\' \
-                  OR detail LIKE ? ESCAPE '\\')"
-                    .to_string(),
-            );
-            let pat = like_pattern(&text);
-            for _ in 0..9 {
-                args.push(pat.clone().into());
+            if text.chars().count() >= 3 {
+                where_parts.push(
+                    "id IN (SELECT rowid FROM activity_logs_fts WHERE activity_logs_fts MATCH ?)"
+                        .to_string(),
+                );
+                args.push(fts_phrase(&text).into());
+            } else {
+                where_parts.push(
+                    "(window_title LIKE ? ESCAPE '\\' OR app_name LIKE ? ESCAPE '\\' \
+                      OR friendly_name LIKE ? ESCAPE '\\' OR site LIKE ? ESCAPE '\\' \
+                      OR site_friendly LIKE ? ESCAPE '\\' OR category LIKE ? ESCAPE '\\' \
+                      OR series LIKE ? ESCAPE '\\' OR episode LIKE ? ESCAPE '\\' \
+                      OR detail LIKE ? ESCAPE '\\')"
+                        .to_string(),
+                );
+                let pat = like_pattern(&text);
+                for _ in 0..9 {
+                    args.push(pat.clone().into());
+                }
             }
         }
         if let Some(app) = parsed.app {
@@ -1223,7 +1296,8 @@ impl Db {
                 .map_err(|e| format!("backup failed: {e}"))?;
         }
         harden_file_permissions(target);
-        let check = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+        // FTS5 integrity checks validate the trigram index and need write access.
+        let check = rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
             | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let verified = rusqlite::Connection::open_with_flags(target, check)
             .ok()
@@ -1545,7 +1619,7 @@ impl Db {
         if !source.is_file() {
             return Err(format!("restore file not found: {from}"));
         }
-        let check_flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+        let check_flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
             | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let check_conn = rusqlite::Connection::open_with_flags(source, check_flags)
             .map_err(|e| format!("cannot open restore file: {e}"))?;
@@ -1626,12 +1700,18 @@ impl Db {
         conn.execute("ATTACH DATABASE ?1 AS restore_src", params![from])
             .map_err(|e| format!("cannot attach restore file: {e}"))?;
         let previous_plus_one = previous_rev.saturating_add(1);
+        let fts_triggers = fts_triggers_sql();
+        let fts_rebuild = fts_rebuild_sql();
         let copy_sql = format!(
             "PRAGMA foreign_keys = OFF;
             BEGIN IMMEDIATE;
             DROP TRIGGER IF EXISTS trg_activity_logs_rev_insert;
             DROP TRIGGER IF EXISTS trg_activity_logs_rev_update;
             DROP TRIGGER IF EXISTS trg_activity_logs_rev_delete;
+            DROP TRIGGER IF EXISTS trg_activity_logs_fts_insert;
+            DROP TRIGGER IF EXISTS trg_activity_logs_fts_update;
+            DROP TRIGGER IF EXISTS trg_activity_logs_fts_delete;
+            DELETE FROM activity_logs_fts;
             DELETE FROM category_members;
             DELETE FROM categories;
             DELETE FROM activity_logs;
@@ -1672,6 +1752,8 @@ impl Db {
             INSERT INTO settings(key, value) VALUES('activity_revision', '{previous_plus_one}')
                 ON CONFLICT(key) DO UPDATE
                 SET value = CAST(MAX(CAST(value AS INTEGER), {previous_rev}) + 1 AS TEXT);
+            {fts_rebuild}
+            {fts_triggers}
             {REV_INSERT_TRIGGER}
             {REV_UPDATE_TRIGGER}
             {REV_DELETE_TRIGGER}
@@ -1848,12 +1930,20 @@ impl Db {
                 params![pattern, name],
             ).ok();
         }
-        // تطبيق رجعي فوري بنمط set_site_override: LIKE غير حساس لحالة الأحرف
-        // للنص اللاتيني؛ العربية بلا حالة — سقف موثّق.
-        self.conn.lock().unwrap_or_else(|e| e.into_inner()).execute(
-            "UPDATE activity_logs SET series=?2 WHERE instr(lower(window_title), lower(?1)) > 0",
-            params![pattern, name],
-        ).ok();
+        // تطبيق رجعي فوري: FTS للأنماط الطويلة و instr للأنماط القصيرة (<3 أحرف).
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        if pattern.chars().count() >= 3 {
+            conn.execute(
+                "UPDATE activity_logs SET series=?1
+                 WHERE id IN (SELECT rowid FROM activity_logs_fts WHERE activity_logs_fts MATCH ?2)",
+                params![name, fts_phrase(pattern)],
+            ).ok();
+        } else {
+            conn.execute(
+                "UPDATE activity_logs SET series=?2 WHERE instr(lower(window_title), lower(?1)) > 0",
+                params![pattern, name],
+            ).ok();
+        }
     }
 
     pub fn remove_series_override(&self, pattern: &str) {
@@ -1875,10 +1965,19 @@ impl Db {
     pub fn clear_series(&self, title: &str) {
         if title.is_empty() { return; }
         self.remove_series_override(title);
-        self.conn.lock().unwrap_or_else(|e| e.into_inner()).execute(
-            "UPDATE activity_logs SET series='' WHERE instr(lower(window_title), lower(?1)) > 0",
-            params![title],
-        ).ok();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        if title.chars().count() >= 3 {
+            conn.execute(
+                "UPDATE activity_logs SET series=''
+                 WHERE id IN (SELECT rowid FROM activity_logs_fts WHERE activity_logs_fts MATCH ?1)",
+                params![fts_phrase(title)],
+            ).ok();
+        } else {
+            conn.execute(
+                "UPDATE activity_logs SET series='' WHERE instr(lower(window_title), lower(?1)) > 0",
+                params![title],
+            ).ok();
+        }
     }
 
     /// أطول نمط يطابق العنوان (بأحرف صغيرة في Rust — تطابق لاتيني دقيق الحالة،
@@ -2671,6 +2770,8 @@ mod tests {
         let rows = dst.get_timeline(9_000, 9_700);
         assert_eq!(rows.len(), 2);
         assert!(rows.iter().any(|r| r.window_title == "hello, \"world\"" && r.duration == Some(60)));
+        assert!(dst.search("hello").iter().any(|r| r.window_title == "hello, \"world\""),
+            "imported rows are indexed for FTS search");
         assert_eq!(dst.get_setting("review_note:9000").as_deref(), Some("inside note"));
         assert_eq!(dst.import_json(path.to_str().unwrap()).unwrap(), 0, "duplicate import is ignored");
         assert_eq!(dst.get_timeline(9_000, 9_700).len(), 2);
@@ -4332,6 +4433,8 @@ mod tests {
             .unwrap();
         assert_eq!(triggers, 3, "all revision triggers restored after restore");
         drop(conn);
+        assert!(db.search("src").iter().any(|r| r.window_title == "src"),
+            "restored rows are indexed for FTS search");
         let _ = std::fs::remove_file(&sidecar);
         let _ = std::fs::remove_file(&backup_path);
     }
@@ -4396,6 +4499,73 @@ mod tests {
         assert!(db.search("E01").iter().any(|r| r.episode == "E01"), "matches episode");
         assert!(db.search("detail-token").iter().any(|r| r.detail == "detail-token"), "matches detail");
         assert!(db.search("site:github").iter().any(|r| r.window_title == "GitHub page"), "site filter matches site_friendly");
+    }
+
+    #[test]
+    fn fts_search_tracks_updates_deletes_and_short_fallback() {
+        let db = tmp_db("fts-triggers");
+        let id = db.insert_log(&test_event("editor", "needle-alpha"), 1000).expect("insert log");
+        db.close_log(id, 1060);
+        assert_eq!(db.search("needle").len(), 1);
+        assert_eq!(db.search("ne").len(), 1, "short text falls back to LIKE");
+        {
+            let conn = db.conn.lock().unwrap_or_else(|e| e.into_inner());
+            conn.execute("UPDATE activity_logs SET window_title='renamed-beta' WHERE id=?1", [id]).unwrap();
+        }
+        assert!(db.search("needle").is_empty(), "update trigger removes stale FTS terms");
+        assert_eq!(db.search("renamed").len(), 1, "update trigger indexes new terms");
+        assert_eq!(db.search("be").len(), 1, "short fallback sees updated column");
+        {
+            let conn = db.conn.lock().unwrap_or_else(|e| e.into_inner());
+            conn.execute("DELETE FROM activity_logs WHERE id=?1", [id]).unwrap();
+        }
+        assert!(db.search("renamed").is_empty(), "delete trigger removes FTS row");
+    }
+
+    #[test]
+    fn migration_v5_backfills_fts_and_indexes() {
+        let path = std::env::temp_dir().join(format!("rasid-v5-backfill-{}.db", std::process::id()));
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+        let db = Db::open(&path);
+        let id = db.insert_log(&test_event("legacyapp", "legacy-needle"), 1000).expect("insert log");
+        db.close_log(id, 1060);
+        drop(db);
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "DROP TRIGGER IF EXISTS trg_activity_logs_fts_insert;
+                 DROP TRIGGER IF EXISTS trg_activity_logs_fts_update;
+                 DROP TRIGGER IF EXISTS trg_activity_logs_fts_delete;
+                 DROP TABLE IF EXISTS activity_logs_fts;
+                 DROP INDEX IF EXISTS idx_app_name;
+                 DROP INDEX IF EXISTS idx_site_lower;
+                 PRAGMA user_version=4;",
+            ).unwrap();
+        }
+        let db = Db::open(&path);
+        assert_eq!(db.search("legacy-needle").len(), 1, "migration backfills existing rows");
+        let conn = db.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        let names: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE
+                    (type='index' AND name IN ('idx_app_name','idx_site_lower'))
+                 OR (type='table' AND name='activity_logs_fts')
+                 OR (type='trigger' AND name IN
+                    ('trg_activity_logs_fts_insert','trg_activity_logs_fts_update','trg_activity_logs_fts_delete'))",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(names, 6, "migration creates FTS table, triggers and indexes");
+        drop(conn);
+        drop(db);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
     }
 
     #[test]
