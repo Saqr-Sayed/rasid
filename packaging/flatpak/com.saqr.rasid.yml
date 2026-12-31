@@ -30,6 +30,7 @@ modules:
   - name: rasid
     buildsystem: simple
     build-options:
+      strip: false
       append-path: /usr/lib/sdk/rust-stable/bin
       env:
         CARGO_HOME: /run/build/rasid/cargo
