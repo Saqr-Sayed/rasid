@@ -42,7 +42,7 @@ fn week_title(s: &State, lang: Lang) -> String {
     if s.week_offset == 0 {
         return t(lang, "overview.thisWeek");
     }
-    let days = dates::days_of_week(s.week_offset);
+    let days = dates::days_of_week_for(s.week_offset, crate::i18n::week_start_dow(lang));
     let (Some(&first), Some(&last)) = (days.first(), days.last()) else {
         return t(lang, "overview.thisWeek");
     };

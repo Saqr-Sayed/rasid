@@ -24,6 +24,14 @@ impl Lang {
 
 /// Resolve the stored `language` setting (`auto`/`ar`/`en`), falling back to
 /// the system locale with Arabic as the default.
+/// First day of the week for a UI language: Saturday for Arabic, Monday for English.
+pub fn week_start_dow(lang: Lang) -> u32 {
+    match lang {
+        Lang::Ar => 0,
+        Lang::En => 2,
+    }
+}
+
 pub fn resolve_lang(setting: &str) -> Lang {
     match setting.trim().to_ascii_lowercase().as_str() {
         "ar" => Lang::Ar,
@@ -189,6 +197,12 @@ mod tests {
         assert_eq!(category_label(Lang::En, "custom"), "custom");
         assert_eq!(event_label(Lang::En, "boot"), "System boot");
         assert_eq!(event_label(Lang::En, "custom_event"), "custom_event");
+    }
+
+    #[test]
+    fn locale_week_starts_saturday_for_arabic_monday_for_english() {
+        assert_eq!(week_start_dow(Lang::Ar), 0);
+        assert_eq!(week_start_dow(Lang::En), 2);
     }
 
     #[test]

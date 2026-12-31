@@ -375,7 +375,9 @@ fn schedule_editor(
     let start_key = format!("sched-start-{tag}");
     let end_key = format!("sched-end-{tag}");
     let mut days = row().key(format!("sched-days-{tag}")).w_full().flex_wrap().gap(4.0).center_y();
-    for d in 0..7u32 {
+    let first_dow = crate::i18n::week_start_dow(lang);
+    for i in 0..7u32 {
+        let d = (first_dow + i) % 7;
         let label = t(lang, &format!("weekdays.short.{d}"));
         let active = rule.applies_dow(d);
         let kind_c = kind.to_string();

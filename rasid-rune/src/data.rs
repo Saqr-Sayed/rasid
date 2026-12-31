@@ -21,7 +21,7 @@ use crate::logic::limits::{
     evaluate_limits, limit_streaks, limit_warnings, should_notify, DayLog, LimitRule, LimitStreak,
 };
 use crate::logic::overview::{
-    compute_overview, ColumnData, ComputedOverview, OverviewPeriod,
+    compute_overview_for, ColumnData, ComputedOverview, OverviewPeriod,
 };
 use crate::{GroupBy, Period, State, View};
 
@@ -37,6 +37,7 @@ pub struct QuerySpec {
     pub settings_open: bool,
     pub analysis_open: bool,
     pub insights_open: bool,
+    pub first_dow: u32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -695,9 +696,10 @@ pub async fn fetch_snapshot(
     } else {
         today_mid
     };
-    let days = dates::days_of_week(spec.week_offset);
+    let first_dow = spec.first_dow % 7;
+    let days = dates::days_of_week_for(spec.week_offset, first_dow);
     let (d_from, d_to) = dates::day_range(sel_mid);
-    let cur = dates::days_of_week(0);
+    let cur = dates::days_of_week_for(0, first_dow);
     let (w_from, _) = dates::day_range(days[0]);
     let (_, w_to) = dates::day_range(days[6]);
     let (cur_from, _) = dates::day_range(cur[0]);
@@ -706,9 +708,9 @@ pub async fn fetch_snapshot(
     let (m_from, m_to) = dates::month_range(sel_mid);
     let (nm_from, nm_to) = dates::month_range(now);
     let (y_from, y_to) = dates::year_range(sel_mid);
-    let (h_from, _) = dates::day_range(dates::days_of_week(7)[0]);
-    let (_, h_to) = dates::day_range(dates::days_of_week(1)[6]);
-    let prev_week = dates::days_of_week(1);
+    let (h_from, _) = dates::day_range(dates::days_of_week_for(7, first_dow)[0]);
+    let (_, h_to) = dates::day_range(dates::days_of_week_for(1, first_dow)[6]);
+    let prev_week = dates::days_of_week_for(1, first_dow);
     let (i_from, _) = dates::day_range(prev_week[0]);
     let (_, i_to) = dates::day_range(cur[6]);
     let y_key = year_of(sel_mid);
@@ -965,7 +967,7 @@ pub async fn fetch_snapshot(
         });
         cache.year.extend(today_logs.iter().cloned());
     }
-    let overview = compute_overview(
+    let overview = compute_overview_for(
         logic_period,
         &days,
         sel_mid,
@@ -978,6 +980,7 @@ pub async fn fetch_snapshot(
         &cur_week_logs,
         &limits,
         now,
+        first_dow,
     );
     let (insights, goal_progress, limit_streaks) = if spec.insights_open {
         let insight_entries = &cache.insights_entries;
@@ -1409,7 +1412,9 @@ pub fn demo_snapshot(lang_en: bool, view: View, period: Period, group: GroupBy) 
     let now = now_secs();
     let today = dates::start_of_day(now);
     let now_dow = dates::dow(now) as usize;
-    let days = dates::days_of_week(0);
+    let first_dow = if lang_en { 2 } else { 0 };
+    let days = dates::days_of_week_for(0, first_dow);
+    let now_pos = (now_dow + 7 - first_dow as usize) % 7;
     let sel_mid = today;
 
     let columns: Vec<ColumnData> = match period {
@@ -1433,9 +1438,9 @@ pub fn demo_snapshot(lang_en: bool, view: View, period: Period, group: GroupBy) 
                         sub: day_num(mid).to_string(),
                         title: String::new(),
                         total_secs: total,
-                        over_secs: if i == now_dow { 1200 } else { 0 },
-                        is_today: i == now_dow,
-                        is_selected: i == now_dow,
+                        over_secs: if i == now_pos { 1200 } else { 0 },
+                        is_today: i == now_pos,
+                        is_selected: i == now_pos,
                     }
                 })
                 .collect()
@@ -1443,7 +1448,7 @@ pub fn demo_snapshot(lang_en: bool, view: View, period: Period, group: GroupBy) 
         Period::Week => (0..8)
             .map(|i| {
                 let offset = 7 - i;
-                let wk = dates::days_of_week(offset as i64);
+                let wk = dates::days_of_week_for(offset as i64, first_dow);
                 ColumnData {
                     key: format!("w{offset}"),
                     label: format!("{}/{}", day_num(wk[0]), month_num(wk[0])),
@@ -1792,6 +1797,7 @@ mod tests {
             settings_open: false,
             analysis_open: false,
             insights_open: false,
+            first_dow: 0,
         };
         let snap = fetch_snapshot(&client, &spec, &mut HeavyCache::default()).await;
         assert_eq!(snap.lang_setting, "en");
@@ -1811,6 +1817,7 @@ mod tests {
             settings_open: false,
             analysis_open: false,
             insights_open: false,
+            first_dow: 0,
         };
         let mut cache = HeavyCache::default();
         let snap = fetch_snapshot(&client, &spec, &mut cache).await;
@@ -1848,6 +1855,7 @@ mod tests {
             settings_open: true,
             analysis_open: false,
             insights_open: false,
+            first_dow: 0,
         };
         let mut cache = HeavyCache::default();
         let snap = fetch_snapshot(&client, &spec, &mut cache).await;
@@ -1916,6 +1924,7 @@ mod tests {
             settings_open: false,
             analysis_open: true,
             insights_open: false,
+            first_dow: 0,
         };
         let snap = fetch_snapshot(&client, &spec, &mut HeavyCache::default()).await;
         assert_eq!(snap.overview.as_ref().map(|o| o.card1_total), Some(300));
@@ -1957,6 +1966,7 @@ mod tests {
             settings_open: false,
             analysis_open: false,
             insights_open: false,
+            first_dow: 0,
         };
         let mut cache = HeavyCache::default();
         let snap = fetch_snapshot(&client, &spec, &mut cache).await;
@@ -2010,6 +2020,7 @@ mod tests {
             settings_open: false,
             analysis_open: false,
             insights_open: false,
+            first_dow: 0,
         };
         let snap = fetch_snapshot(&client, &spec, &mut HeavyCache::default()).await;
         assert!(snap.banners.is_empty());
@@ -2037,6 +2048,7 @@ mod tests {
             settings_open: false,
             analysis_open: false,
             insights_open: false,
+            first_dow: 0,
         };
         let mut cache = HeavyCache::default();
         let first = fetch_snapshot(&client, &spec, &mut cache).await;
@@ -2101,6 +2113,7 @@ mod tests {
             settings_open: false,
             analysis_open: false,
             insights_open: false,
+            first_dow: 0,
         };
         let mut cache = HeavyCache::default();
         let snap = fetch_snapshot(&client, &spec, &mut cache).await;
@@ -2181,6 +2194,7 @@ mod tests {
             settings_open: false,
             analysis_open: false,
             insights_open: false,
+            first_dow: 0,
         };
         let snap = fetch_snapshot(&client, &spec, &mut HeavyCache::default()).await;
         assert_eq!(snap.focus_minutes, 60);
@@ -2228,6 +2242,7 @@ mod tests {
             settings_open: true,
             analysis_open: false,
             insights_open: true,
+            first_dow: 0,
         };
         let mut cache = HeavyCache::default();
         let snap = fetch_snapshot(&client, &spec, &mut cache).await;
@@ -2306,6 +2321,7 @@ mod tests {
             settings_open: true,
             analysis_open: false,
             insights_open: true,
+            first_dow: 0,
         };
         let snap = fetch_snapshot(&client, &spec, &mut HeavyCache::default()).await;
         assert_eq!(snap.week_start, week_start);
@@ -2330,6 +2346,7 @@ mod tests {
             settings_open: false,
             analysis_open: false,
             insights_open: false,
+            first_dow: 0,
         };
         let mut cache = HeavyCache::default();
         Command::SetLimit("editor".into(), "app".into(), 30).apply(&client).await;
@@ -2358,6 +2375,7 @@ mod tests {
             settings_open: false,
             analysis_open: false,
             insights_open: false,
+            first_dow: 0,
         });
         let mut next = spec.clone().unwrap();
         next.query = "you".into();
@@ -2413,6 +2431,7 @@ mod tests {
             settings_open: false,
             analysis_open: false,
             insights_open: false,
+            first_dow: 0,
         };
         let mut cache = HeavyCache::default();
         let started = Instant::now();
@@ -2463,6 +2482,7 @@ mod tests {
             settings_open: false,
             analysis_open: false,
             insights_open: false,
+            first_dow: 0,
         };
         let mut cache = HeavyCache::default();
         let snap = fetch_snapshot(&client, &spec, &mut cache).await;
@@ -2538,6 +2558,7 @@ mod tests {
             settings_open: true,
             analysis_open: false,
             insights_open: false,
+            first_dow: 0,
         });
         let mut cache = HeavyCache::default();
         let _ = fetch_snapshot(&client, spec.as_ref().unwrap(), &mut cache).await;

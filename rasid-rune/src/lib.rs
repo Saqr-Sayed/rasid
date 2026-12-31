@@ -291,6 +291,7 @@ impl State {
             settings_open: self.view == View::Settings,
             analysis_open: self.view == View::Analysis,
             insights_open: self.view == View::Insights,
+            first_dow: crate::i18n::week_start_dow(self.lang()),
         }
     }
 
@@ -389,8 +390,10 @@ impl State {
         if self.period != period {
             self.period = period;
             if period == Period::Week {
-                let dow = dates::dow(self.selected_day) as usize;
-                if let Some(&day) = dates::days_of_week(self.week_offset).get(dow) {
+                let first_dow = crate::i18n::week_start_dow(self.lang()) % 7;
+                let pos = ((dates::dow(self.selected_day) + 7 - first_dow) % 7) as usize;
+                let days = dates::days_of_week_for(self.week_offset, first_dow);
+                if let Some(&day) = days.get(pos) {
                     self.selected_day = day;
                 }
             }
@@ -399,7 +402,8 @@ impl State {
     }
 
     pub fn select_day(&mut self, index: usize) {
-        if let Some(&mid) = dates::days_of_week(self.week_offset).get(index) {
+        let first_dow = crate::i18n::week_start_dow(self.lang()) % 7;
+        if let Some(&mid) = dates::days_of_week_for(self.week_offset, first_dow).get(index) {
             self.selected_day = mid;
             self.refresh();
         }
@@ -407,8 +411,9 @@ impl State {
 
     pub fn select_week(&mut self, offset: i64) {
         let offset = offset.clamp(0, 7);
-        let dow = dates::dow(self.selected_day) as usize;
-        let Some(&day) = dates::days_of_week(offset).get(dow) else {
+        let first_dow = crate::i18n::week_start_dow(self.lang()) % 7;
+        let pos = ((dates::dow(self.selected_day) + 7 - first_dow) % 7) as usize;
+        let Some(&day) = dates::days_of_week_for(offset, first_dow).get(pos) else {
             return;
         };
         if self.week_offset == offset && self.selected_day == day {
@@ -664,7 +669,8 @@ impl State {
         };
         let to_text = self.export_to.text.trim();
         let to = if to_text.is_empty() {
-            let days = dates::days_of_week(0);
+            let first_dow = crate::i18n::week_start_dow(self.lang());
+            let days = dates::days_of_week_for(0, first_dow);
             dates::day_range(days[6]).1
         } else {
             dates::parse_date_bound(to_text, true)

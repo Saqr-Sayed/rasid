@@ -38,9 +38,23 @@ pub fn start_of_day(ts: i64) -> i64 {
     midnight_ts(date_of(ts))
 }
 
+/// Elapsed days in the current locale week starting at `first_dow` (1..=7).
+pub fn elapsed_week_days_for(now: i64, first_dow: u32) -> i64 {
+    let first = first_dow % 7;
+    ((((dow(now) + 7 - first) % 7) + 1) as i64).clamp(1, 7)
+}
+
 /// Elapsed days in the current Saturday→Friday week (1..=7).
 pub fn elapsed_week_days(now: i64) -> i64 {
-    (dow(now) as i64 + 1).clamp(1, 7)
+    elapsed_week_days_for(now, 0)
+}
+
+/// Local midnight of the week containing `ts`, starting at `first_dow`.
+pub fn week_start_ts(ts: i64, first_dow: u32) -> i64 {
+    let date = date_of(ts);
+    let first = first_dow % 7;
+    let delta = (dow_of_date(date) + 7 - first) % 7;
+    midnight_ts(date - chrono::Duration::days(delta as i64))
 }
 
 /// Local midnight `days` calendar days after the day containing `ts`.
@@ -64,14 +78,21 @@ pub(crate) fn local_minutes(date: NaiveDate, minutes: i64) -> i64 {
         .unwrap_or_else(|| midnight_ts(target) + minute * 60)
 }
 
-/// Fixed Saturday→Friday week: `offset=0` is the current week, 1 the previous, etc.
-/// Returns 7 local-midnight Unix timestamps.
-pub fn days_of_week(offset: i64) -> Vec<i64> {
+/// Locale week starting at `first_dow`: `offset=0` is current week, 1 previous, etc.
+pub fn days_of_week_for(offset: i64, first_dow: u32) -> Vec<i64> {
+    let first = first_dow % 7;
     let today = Local::now().date_naive();
-    let start = today - chrono::Duration::days(dow_of_date(today) as i64 + offset * 7);
+    let delta = (dow_of_date(today) + 7 - first) % 7;
+    let start = today - chrono::Duration::days(delta as i64 + offset * 7);
     (0..7)
         .map(|i| midnight_ts(start + chrono::Duration::days(i)))
         .collect()
+}
+
+/// Fixed Saturday→Friday week: `offset=0` is the current week, 1 the previous, etc.
+/// Returns 7 local-midnight Unix timestamps.
+pub fn days_of_week(offset: i64) -> Vec<i64> {
+    days_of_week_for(offset, 0)
 }
 
 /// Day range in seconds: `[start of day, last second of day]`.
@@ -203,6 +224,21 @@ mod tests {
         let ed = Local.timestamp_opt(e, 0).unwrap();
         assert_eq!((sd.month(), sd.day()), (1, 1));
         assert_eq!((ed.month(), ed.day()), (12, 31));
+    }
+
+    #[test]
+    fn locale_week_start_and_elapsed_days() {
+        let mon = Local.with_ymd_and_hms(2026, 10, 12, 12, 0, 0).unwrap().timestamp();
+        let sun = Local.with_ymd_and_hms(2026, 10, 11, 12, 0, 0).unwrap().timestamp();
+        let mon_start = Local.with_ymd_and_hms(2026, 10, 12, 0, 0, 0).unwrap().timestamp();
+        let oct10 = Local.with_ymd_and_hms(2026, 10, 10, 0, 0, 0).unwrap().timestamp();
+        let oct5 = Local.with_ymd_and_hms(2026, 10, 5, 0, 0, 0).unwrap().timestamp();
+        assert_eq!(week_start_ts(mon, 0), oct10);
+        assert_eq!(week_start_ts(mon, 2), mon_start);
+        assert_eq!(week_start_ts(sun, 2), oct5);
+        assert_eq!(elapsed_week_days_for(mon, 2), 1);
+        assert_eq!(elapsed_week_days_for(sun, 2), 7);
+        assert_eq!(elapsed_week_days_for(mon, 0), 3);
     }
 
     #[test]

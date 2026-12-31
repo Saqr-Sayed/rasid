@@ -24,17 +24,24 @@ pub struct MiniLog {
 /// Local Saturday-midnight (Unix seconds) of the week containing `ts`.
 /// (overview.ts returns ms; seconds are used throughout the GTK port.)
 pub fn week_start(ts: i64) -> i64 {
-    let date = Local
-        .timestamp_opt(ts, 0)
-        .single()
-        .map(|dt| dt.date_naive())
-        .unwrap_or_else(|| NaiveDate::from_ymd_opt(1970, 1, 1).unwrap());
-    midnight_ts(date - chrono::Duration::days(dow(ts) as i64))
+    super::dates::week_start_ts(ts, 0)
+}
+
+/// Local midnight of the week starting at `first_dow` containing `ts`.
+pub fn week_start_for(ts: i64, first_dow: u32) -> i64 {
+    super::dates::week_start_ts(ts, first_dow)
 }
 
 /// Number of distinct weeks in the logs, capped at `cap`, minimum 1.
 pub fn weeks_count(start_times: &[i64], cap: usize) -> usize {
-    let weeks: HashSet<i64> = start_times.iter().map(|t| week_start(*t)).collect();
+    weeks_count_for(start_times, cap, 0)
+}
+
+pub fn weeks_count_for(start_times: &[i64], cap: usize, first_dow: u32) -> usize {
+    let weeks: HashSet<i64> = start_times
+        .iter()
+        .map(|t| week_start_for(*t, first_dow))
+        .collect();
     weeks.len().min(cap).max(1)
 }
 
@@ -205,6 +212,39 @@ pub fn compute_overview(
     limits: &[LimitRule],
     now_sec: i64,
 ) -> ComputedOverview {
+    compute_overview_for(
+        period,
+        days,
+        selected_midnight,
+        today_midnight,
+        day_logs,
+        week_logs,
+        year_logs,
+        now_month_logs,
+        history_logs,
+        cur_week_logs,
+        limits,
+        now_sec,
+        0,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn compute_overview_for(
+    period: OverviewPeriod,
+    days: &[i64],
+    selected_midnight: i64,
+    today_midnight: i64,
+    day_logs: &[DayLog],
+    week_logs: &[DayLog],
+    year_logs: &[DayLog],
+    now_month_logs: &[DayLog],
+    history_logs: &[DayLog],
+    cur_week_logs: &[DayLog],
+    limits: &[LimitRule],
+    now_sec: i64,
+    first_dow: u32,
+) -> ComputedOverview {
     let day_total_of = |mid: i64| day_total_on(year_logs, mid, now_sec);
     let (sel_from, sel_to) = day_range(selected_midnight);
     let selected_total = range_total(day_logs, sel_from, sel_to, now_sec);
@@ -241,7 +281,7 @@ pub fn compute_overview(
         .cloned()
         .collect();
     let starts: Vec<i64> = avg_src.iter().map(|l| l.start_time).collect();
-    let divisor = weeks_count(&starts, 8).max(1) as i64;
+    let divisor = weeks_count_for(&starts, 8, first_dow).max(1) as i64;
     let avg_total: i64 = avg_src
         .iter()
         .map(|l| event_duration(l.start_time, l.duration, now_sec))
@@ -264,7 +304,7 @@ pub fn compute_overview(
     // Annual total divided by 12 calendar months, even for a partial year.
     let avg_month = year_total / 12;
 
-    let is_current_week = days.first() == super::dates::days_of_week(0).first();
+    let is_current_week = days.first() == super::dates::days_of_week_for(0, first_dow).first();
     let week_title = if is_current_week {
         "هذا الأسبوع".to_string()
     } else if let (Some(&a), Some(&b)) = (days.first(), days.last()) {
@@ -318,7 +358,7 @@ pub fn compute_overview(
             let columns = (0..8)
                 .map(|i| {
                     let offset = 7 - i;
-                    let wk = super::dates::days_of_week(offset as i64);
+                    let wk = super::dates::days_of_week_for(offset as i64, first_dow);
                     let from = day_range(wk[0]).0;
                     let to = day_range(wk[6]).1;
                     let total = range_total(&src, from, to, now_sec).max(0);

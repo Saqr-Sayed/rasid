@@ -734,7 +734,7 @@ pub fn page(s: &crate::State, p: Palette, lang: Lang) -> El {
     } else {
         p.positive
     };
-    let elapsed_days = dates::elapsed_week_days(s.snapshot.now).max(1);
+    let elapsed_days = dates::elapsed_week_days_for(s.snapshot.now, crate::i18n::week_start_dow(lang)).max(1);
     let daily_avg = format_duration_lang(lang, Some(week_total / elapsed_days));
     let prev_text = if ins.prev_week_total > 0 {
         format_duration_lang(lang, Some(prev_total))
