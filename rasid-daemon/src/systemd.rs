@@ -1,17 +1,28 @@
 use std::path::PathBuf;
 
+fn systemd_exec_arg(path: &str) -> String {
+    let escaped = path.replace('%', "%%");
+    if escaped.chars().any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '\\')) {
+        format!("\"{}\"", escaped.replace('\\', "\\\\").replace('"', "\\\""))
+    } else {
+        escaped
+    }
+}
+
 fn service_path() -> PathBuf {
-    dirs::home_dir().unwrap_or_default()
-        .join(".config/systemd/user/rasid.service")
+    let base = dirs::config_dir().unwrap_or_else(|| {
+        dirs::home_dir().unwrap_or_default().join(".config")
+    });
+    base.join("systemd/user/rasid.service")
 }
 
 fn service_content() -> String {
+    let exe = std::env::current_exe().unwrap_or_default();
+    let parent = exe.parent().unwrap_or_else(|| std::path::Path::new("."));
+    let daemon = parent.join("rasid-daemon");
+    let exec = systemd_exec_arg(&daemon.to_string_lossy());
     format!(
-        "[Unit]\nDescription=Rasid Activity Tracker\nAfter=default.target\n\n\
-         [Service]\nType=dbus\nBusName=com.saqr.rasid\n\
-         ExecStart={}/rasid-daemon\nRestart=on-failure\nRestartSec=2\n\n\
-         [Install]\nWantedBy=default.target",
-        std::env::current_exe().unwrap_or_default().parent().unwrap_or(&PathBuf::from(".")).display()
+        "[Unit]\nDescription=Rasid Activity Tracker\nAfter=default.target\n\n[Service]\nType=dbus\nBusName=com.saqr.rasid\nExecStart={exec}\nRestart=on-failure\nRestartSec=2\n\n[Install]\nWantedBy=default.target"
     )
 }
 
@@ -69,5 +80,12 @@ mod tests {
         assert!(content.contains("WantedBy=default.target"));
         assert!(!content.contains("graphical-session"));
         assert!(!content.contains("BindsTo"));
+    }
+
+    #[test]
+    fn exec_start_escapes_spaces_and_percent() {
+        assert_eq!(systemd_exec_arg("/opt/My App/rasid-daemon"), "\"/opt/My App/rasid-daemon\"");
+        assert_eq!(systemd_exec_arg("/tmp/100%/rasid-daemon"), "/tmp/100%%/rasid-daemon");
+        assert_eq!(systemd_exec_arg("/usr/bin/rasid-daemon"), "/usr/bin/rasid-daemon");
     }
 }

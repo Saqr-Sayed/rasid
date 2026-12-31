@@ -320,6 +320,9 @@ pub fn maybe_run_update_helper() -> bool {
 }
 
 pub fn check_for_update() -> Result<Option<UpdateInfo>, String> {
+    if std::env::var_os("FLATPAK_ID").is_some() || std::path::Path::new("/.flatpak-info").exists() {
+        return Err("Flatpak updates are managed by your software center".into());
+    }
     let args = vec![
         "-fsSL".into(),
         "--connect-timeout".into(),

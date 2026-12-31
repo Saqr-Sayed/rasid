@@ -245,12 +245,12 @@ fn process_name(pid: u32) -> String {
 fn record_boot_login(db: &Db) {
     let up = unsafe { GetTickCount64() } as i64 / 1000;
     let boot_time = unix_now() - up;
-    match db.get_setting("last_boot") {
-        Some(s) if s == boot_time.to_string() => {}
-        _ => {
-            let _ = db.insert_system_event("boot", "", boot_time, Some(boot_time));
-            let _ = db.insert_system_event("login", "", unix_now(), Some(unix_now()));
-            db.set_setting("last_boot", &boot_time.to_string());
+    if let Some(last) = db.get_setting("last_boot").and_then(|s| s.parse::<i64>().ok()) {
+        if (last - boot_time).abs() <= 5 {
+            return;
         }
     }
+    let _ = db.insert_system_event("boot", "", boot_time, Some(boot_time));
+    let _ = db.insert_system_event("login", "", unix_now(), Some(unix_now()));
+    db.set_setting("last_boot", &boot_time.to_string());
 }

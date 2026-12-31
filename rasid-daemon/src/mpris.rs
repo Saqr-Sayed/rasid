@@ -64,14 +64,41 @@ fn sniff_mime(path: &str) -> Option<MediaMime> {
     mime_of(t.mime_type())
 }
 
+fn percent_decode(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16);
+            let lo = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hi, lo) {
+                out.push(((h << 4) | l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| raw.to_string())
+}
+
+fn file_url_path(url: &str) -> std::borrow::Cow<'_, str> {
+    match url.strip_prefix("file://") {
+        Some(rest) => std::borrow::Cow::Owned(percent_decode(rest)),
+        None => std::borrow::Cow::Borrowed(url),
+    }
+}
+
 fn url_mime(url: &str) -> Option<MediaMime> {
-    sniff_mime(url.strip_prefix("file://").unwrap_or(url))
+    sniff_mime(&file_url_path(url))
 }
 
 /// basename المسار بعد قص file:// — سقوط xesam:title الفارغ.
 fn url_basename(url: &str) -> Option<String> {
-    let path = url.strip_prefix("file://").unwrap_or(url);
-    let base = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let path = file_url_path(url);
+    let base = path.rsplit(['/', '\\']).next().unwrap_or(&path);
     if base.is_empty() { None } else { Some(base.to_string()) }
 }
 
@@ -139,5 +166,11 @@ mod tests {
             Some("org.mpris.MediaPlayer2.Showtime")
         );
         assert_eq!(find_matching_bus("org.mpris.MediaPlayer2.mpv", &names), None);
+    }
+
+    #[test]
+    fn file_url_decodes_percent_encoding() {
+        assert_eq!(url_basename("file:///tmp/My%20Song%20%D8%A3.mp3").as_deref(), Some("My Song أ.mp3"));
+        assert_eq!(url_basename("file:///tmp/plain.mp3").as_deref(), Some("plain.mp3"));
     }
 }

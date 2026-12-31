@@ -436,7 +436,7 @@ impl KdeBackend {
     }
 
     pub fn new(cache: ActiveCache) -> Option<Self> {
-        if Self::hinted() || Self::script_dir().is_some() {
+        if Self::hinted() {
             Some(KdeBackend {
                 cache,
                 idle: IdleProbe::new(),

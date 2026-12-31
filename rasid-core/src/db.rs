@@ -319,6 +319,26 @@ const NEW_COLUMNS: &[(&str, &str)] = &[
     ("media_kind", "TEXT NOT NULL DEFAULT ''"),
 ];
 
+fn export_temp_path(target: &Path) -> PathBuf {
+    let name = target.file_name().and_then(|s| s.to_str()).unwrap_or("export");
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    target.with_file_name(format!(".{name}.tmp-{}-{nonce}", std::process::id()))
+}
+
+fn create_private_export_file(path: &Path) -> Result<std::fs::File, String> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(path).map_err(|e| format!("cannot write export: {e}"))
+}
+
 #[cfg(unix)]
 fn harden_dir_permissions(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
@@ -641,7 +661,7 @@ impl Db {
     }
 
     pub fn insert_log(&self, e: &LogEvent, t: i64) -> Option<i64> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         if let Err(err) = conn.execute(
             "INSERT INTO activity_logs(event_type,app_name,window_title,start_time,
                  friendly_name,site,site_friendly,category,series,episode,media_kind)
@@ -663,7 +683,7 @@ impl Db {
             .and_then(|v| v.parse().ok())
             .unwrap_or(0);
         let end = if last_alive > 0 && now - last_alive > 60 { last_alive } else { now };
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         if let Err(err) = conn.execute(
             "UPDATE activity_logs SET end_time=MAX(start_time,?1), duration=MAX(0,?1-start_time) WHERE end_time IS NULL",
             params![end],
@@ -674,7 +694,7 @@ impl Db {
 
     /// Inserts a system event row (boot/login/logout/power_off/sleep/wake/...).
     pub fn insert_system_event(&self, detail: &str, title: &str, start: i64, end: Option<i64>) -> Option<i64> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let (end_time, duration) = match end {
             Some(e) => {
                 let e = e.max(start);
@@ -695,7 +715,7 @@ impl Db {
     }
 
     pub fn close_log(&self, id: i64, end: i64) {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         if let Ok(start) = conn.query_row(
             "SELECT start_time FROM activity_logs WHERE id=?1", params![id], |r| r.get::<_, i64>(0)
         ) {
@@ -730,7 +750,7 @@ impl Db {
 
     pub fn get_summary_logs_at(&self, from: i64, to: i64, now: i64) -> Vec<SummaryLog> {
         let to_excl = to.saturating_add(1);
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let sql = format!(
             "{}SELECT event_type,app_name,category,site,start_time,duration,end_time
              FROM overlap ORDER BY start_time DESC",
@@ -763,7 +783,7 @@ impl Db {
 
     pub fn get_timeline_at(&self, from: i64, to: i64, now: i64) -> Vec<LogEntry> {
         let to_excl = to.saturating_add(1);
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let sql = format!(
             "{}SELECT {} FROM overlap ORDER BY start_time DESC",
             overlap_cte(Self::LOG_COLS, ""),
@@ -817,7 +837,7 @@ impl Db {
     }
 
     pub fn get_status(&self) -> (i64, String, String) {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.query_row(
             "SELECT start_time,app_name,window_title FROM activity_logs
              WHERE end_time IS NULL AND event_type != 'system' ORDER BY id DESC LIMIT 1",
@@ -901,7 +921,7 @@ impl Db {
             Self::LOG_COLS,
             where_parts.join(" AND ")
         );
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = match conn.prepare(&sql) {
             Ok(s) => s,
             Err(_) => return Vec::new(),
@@ -938,13 +958,13 @@ impl Db {
                  - MAX(start_time, ?1))),0) FROM overlap",
             overlap_cte("event_type,start_time,duration,end_time", "AND event_type != 'system'")
         );
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.query_row(&sql, params![from, to_excl, now], |r| r.get::<_, i64>(0))
             .unwrap_or(0)
     }
 
     pub fn reset_limit_snoozes(&self) {
-        if let Err(err) = self.conn.lock().unwrap().execute(
+        if let Err(err) = self.conn.lock().unwrap_or_else(|e| e.into_inner()).execute(
             "UPDATE limits SET snooze_until=0 WHERE snooze_until != 0",
             [],
         ) {
@@ -958,7 +978,7 @@ impl Db {
 
     pub fn get_report_at(&self, from: i64, to: i64, group_by: &str, now: i64) -> Vec<(String, i64)> {
         let to_excl = to.saturating_add(1);
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let sum = "SUM(MAX(0, MIN(
                  CASE WHEN duration IS NULL THEN MAX(?3, start_time)
                       ELSE start_time + MAX(duration,0) END, ?2)
@@ -1001,7 +1021,7 @@ impl Db {
 
     pub fn get_series_at(&self, from: i64, to: i64, now: i64) -> Vec<(String, String, i64)> {
         let to_excl = to.saturating_add(1);
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let sql = format!(
             "{}SELECT series, episode, MAX(0, MIN(
                  CASE WHEN duration IS NULL THEN MAX(?3, start_time)
@@ -1027,7 +1047,7 @@ impl Db {
 
     pub fn get_content_at(&self, from: i64, to: i64, now: i64) -> Vec<(String, String, String, i64)> {
         let to_excl = to.saturating_add(1);
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let sql = format!(
             "{}SELECT media_kind, series, app_name, window_title, start_time, duration, end_time
              FROM overlap ORDER BY start_time",
@@ -1081,7 +1101,7 @@ impl Db {
     }
 
     pub fn get_limits(&self) -> Vec<(String, String, i64)> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = conn.prepare("SELECT target, kind, daily_minutes FROM limits").unwrap();
         stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap()
             .filter_map(|r| r.ok()).collect()
@@ -1092,7 +1112,7 @@ impl Db {
         if target.is_empty() || minutes <= 0 {
             return;
         }
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute(
             "INSERT INTO limits(target,kind,daily_minutes) VALUES(?1,?2,?3)
              ON CONFLICT(target) DO UPDATE SET daily_minutes=?3, kind=?2",
@@ -1101,11 +1121,11 @@ impl Db {
     }
 
     pub fn remove_limit(&self, target: &str) {
-        self.conn.lock().unwrap().execute("DELETE FROM limits WHERE target=?1", params![target]).ok();
+        self.conn.lock().unwrap_or_else(|e| e.into_inner()).execute("DELETE FROM limits WHERE target=?1", params![target]).ok();
     }
 
     pub fn get_limit_schedules(&self) -> Vec<(String, String, i64, i64, i64, i64, i64)> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = conn.prepare(
             "SELECT target, kind, daily_minutes, start_minute, end_minute, days_mask, snooze_until FROM limits"
         ).unwrap();
@@ -1121,7 +1141,7 @@ impl Db {
         let start = start.clamp(0, 1440);
         let end = end.clamp(0, 1440);
         let mask = mask.clamp(0, 127);
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         if let Err(err) = conn.execute(
             "INSERT INTO limits(target,kind,daily_minutes,start_minute,end_minute,days_mask) VALUES(?1,?2,?3,?4,?5,?6)
              ON CONFLICT(target) DO UPDATE SET kind=?2, daily_minutes=?3, start_minute=?4, end_minute=?5, days_mask=?6",
@@ -1130,7 +1150,7 @@ impl Db {
     }
 
     pub fn set_limit_snooze(&self, target: &str, until: i64) {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         if let Err(err) = conn.execute(
             "UPDATE limits SET snooze_until=?2
              WHERE (kind='site' AND lower(target)=lower(?1)) OR (kind!='site' AND target=?1)",
@@ -1139,7 +1159,7 @@ impl Db {
     }
 
     pub fn get_goals(&self) -> Vec<(String, String, i64, String)> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = conn.prepare("SELECT target, kind, weekly_minutes, direction FROM goals").unwrap();
         stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap()
             .filter_map(|r| r.ok()).collect()
@@ -1153,7 +1173,7 @@ impl Db {
         let kind = if matches!(kind, "app" | "category" | "site") { kind } else { "app" };
         let direction = if matches!(direction, "max" | "min") { direction } else { "max" };
         let minutes = minutes.max(1);
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         if let Err(err) = conn.execute(
             "INSERT INTO goals(target,kind,weekly_minutes,direction) VALUES(?1,?2,?3,?4)
              ON CONFLICT(target) DO UPDATE SET kind=?2, weekly_minutes=?3, direction=?4",
@@ -1162,7 +1182,7 @@ impl Db {
     }
 
     pub fn remove_goal(&self, target: &str) {
-        self.conn.lock().unwrap().execute("DELETE FROM goals WHERE target=?1", params![target]).ok();
+        self.conn.lock().unwrap_or_else(|e| e.into_inner()).execute("DELETE FROM goals WHERE target=?1", params![target]).ok();
     }
 
     fn ensure_healthy(&self) -> Result<(), String> {
@@ -1192,7 +1212,7 @@ impl Db {
         }
         let escaped = to.replace('\'', "''");
         {
-            let conn = self.conn.lock().unwrap();
+            let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
             conn.execute_batch(&format!("VACUUM INTO '{escaped}'"))
                 .map_err(|e| format!("backup failed: {e}"))?;
         }
@@ -1234,7 +1254,7 @@ impl Db {
             }
         }
         let notes: Vec<(i64, String)> = {
-            let conn = self.conn.lock().unwrap();
+            let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
             let mut stmt = conn
                 .prepare("SELECT key, value FROM settings WHERE key LIKE 'review_note:%' ORDER BY key")
                 .map_err(|e| format!("cannot read review notes: {e}"))?;
@@ -1248,8 +1268,8 @@ impl Db {
                 })
                 .collect()
         };
-        let mut file = std::fs::File::create(target)
-            .map_err(|e| format!("cannot write export: {e}"))?;
+        let tmp_path = export_temp_path(target);
+        let mut file = create_private_export_file(&tmp_path)?;
         writeln!(
             file,
             "id,event_type,app_name,window_title,start_time,end_time,duration,friendly_name,site,site_friendly,category,series,episode,detail"
@@ -1297,7 +1317,11 @@ impl Db {
             ])?;
             count += 1;
         }
-        harden_file_permissions(target);
+        drop(write_row);
+        drop(file);
+        harden_file_permissions(&tmp_path);
+        std::fs::rename(&tmp_path, target)
+            .map_err(|e| { let _ = std::fs::remove_file(&tmp_path); format!("export finalize failed: {e}") })?;
         Ok(count)
     }
 
@@ -1316,7 +1340,7 @@ impl Db {
             }
         }
         let review_notes: Vec<JsonReviewNote> = {
-            let conn = self.conn.lock().unwrap();
+            let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
             let mut stmt = conn
                 .prepare("SELECT key, value FROM settings WHERE key LIKE 'review_note:%' ORDER BY key")
                 .map_err(|e| format!("cannot read review notes: {e}"))?;
@@ -1334,7 +1358,8 @@ impl Db {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
-        let file = std::fs::File::create(target).map_err(|e| format!("export write failed: {e}"))?;
+        let tmp_path = export_temp_path(target);
+        let file = create_private_export_file(&tmp_path)?;
         let mut out = BufWriter::new(file);
         write!(
             out,
@@ -1363,7 +1388,9 @@ impl Db {
         out.write_all(b"\n}\n").map_err(|e| format!("export write failed: {e}"))?;
         out.flush().map_err(|e| format!("export write failed: {e}"))?;
         drop(out);
-        harden_file_permissions(target);
+        harden_file_permissions(&tmp_path);
+        std::fs::rename(&tmp_path, target)
+            .map_err(|e| { let _ = std::fs::remove_file(&tmp_path); format!("export finalize failed: {e}") })?;
         Ok(log_count + review_notes.len())
     }
 
@@ -1381,7 +1408,7 @@ impl Db {
         if backup.version != 1 {
             return Err(format!("unsupported JSON backup version: {}", backup.version));
         }
-        let mut conn = self.conn.lock().unwrap();
+        let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let tx = conn.transaction().map_err(|e| format!("cannot start import: {e}"))?;
         tx.execute_batch(
             "DROP TRIGGER IF EXISTS trg_activity_logs_rev_insert;
@@ -1504,6 +1531,11 @@ impl Db {
             return Err("restore source is the live database".into());
         }
         let source = Path::new(from);
+        if let (Ok(live), Ok(src)) = (std::fs::canonicalize(&self.path), std::fs::canonicalize(source)) {
+            if live == src {
+                return Err("restore source is the live database".into());
+            }
+        }
         if !source.is_file() {
             return Err(format!("restore file not found: {from}"));
         }
@@ -1577,14 +1609,14 @@ impl Db {
         let sidecar = format!("{}.pre-restore-{now_ms}.bak", self.path.display());
         let sidecar_escaped = sidecar.replace('\'', "''");
         {
-            let conn = self.conn.lock().unwrap();
+            let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
             conn.execute_batch(&format!("VACUUM INTO '{sidecar_escaped}'"))
                 .map_err(|e| format!("sidecar backup failed: {e}"))?;
         }
         harden_file_permissions(Path::new(&sidecar));
 
         let previous_rev = self.activity_revision();
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute("ATTACH DATABASE ?1 AS restore_src", params![from])
             .map_err(|e| format!("cannot attach restore file: {e}"))?;
         let previous_plus_one = previous_rev.saturating_add(1);
@@ -1642,6 +1674,7 @@ impl Db {
         );
         if let Err(err) = conn.execute_batch(&copy_sql) {
             conn.execute_batch("ROLLBACK; PRAGMA foreign_keys = ON;").ok();
+            conn.execute_batch("PRAGMA foreign_keys = ON;").ok();
             conn.execute("DETACH DATABASE restore_src", []).ok();
             let _ = std::fs::remove_file(&sidecar);
             return Err(format!("restore failed: {err}"));
@@ -1684,7 +1717,7 @@ impl Db {
                 .map(|dt| dt.timestamp())
                 .unwrap_or(now - months * 30 * 86_400)
         };
-        let mut conn = self.conn.lock().unwrap();
+        let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let result = (|| -> Result<usize, String> {
             let tx = conn.transaction().map_err(|e| format!("cannot start prune: {e}"))?;
             tx.execute_batch("DROP TRIGGER IF EXISTS trg_activity_logs_rev_delete;")
@@ -1716,7 +1749,7 @@ impl Db {
     }
 
     pub fn get_name_overrides(&self) -> Vec<(String, String)> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = conn.prepare("SELECT app_id, friendly FROM name_overrides").unwrap();
         stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
             .filter_map(|r| r.ok()).collect()
@@ -1724,7 +1757,7 @@ impl Db {
 
     pub fn set_name_override(&self, app_id: &str, friendly: &str) {
         {
-            let conn = self.conn.lock().unwrap();
+            let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
             conn.execute(
                 "INSERT INTO name_overrides(app_id,friendly) VALUES(?1,?2)
                  ON CONFLICT(app_id) DO UPDATE SET friendly=?2",
@@ -1736,7 +1769,7 @@ impl Db {
 
     pub fn remove_name_override(&self, app_id: &str) {
         let fallback = builtin_name(app_id).unwrap_or_else(|| short_name(app_id));
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute("DELETE FROM name_overrides WHERE app_id=?1", params![app_id]).ok();
         conn.execute(
             "UPDATE activity_logs SET friendly_name=?2 WHERE app_name=?1",
@@ -1746,21 +1779,21 @@ impl Db {
 
     /// تحديث رجعي لاسم العرض في صفوف السجل التاريخية.
     fn apply_app_rename(&self, app: &str, friendly: &str) {
-        self.conn.lock().unwrap().execute(
+        self.conn.lock().unwrap_or_else(|e| e.into_inner()).execute(
             "UPDATE activity_logs SET friendly_name=?2 WHERE app_name=?1",
             params![app, friendly],
         ).ok();
     }
 
     pub fn get_site_overrides(&self) -> Vec<(String, String)> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = conn.prepare("SELECT site, friendly FROM site_overrides").unwrap();
         stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
             .filter_map(|r| r.ok()).collect()
     }
 
     fn get_site_override(&self, site: &str) -> Option<String> {
-        self.conn.lock().unwrap().query_row(
+        self.conn.lock().unwrap_or_else(|e| e.into_inner()).query_row(
             "SELECT friendly FROM site_overrides WHERE lower(site)=lower(?1) ORDER BY rowid DESC LIMIT 1",
             params![site], |r| r.get::<_, String>(0)
         ).ok()
@@ -1771,7 +1804,7 @@ impl Db {
     }
 
     pub fn set_site_override(&self, site: &str, friendly: &str) {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute("DELETE FROM site_overrides WHERE lower(site)=lower(?1)", params![site]).ok();
         conn.execute(
             "INSERT INTO site_overrides(site,friendly) VALUES(?1,?2)",
@@ -1784,7 +1817,7 @@ impl Db {
     }
 
     pub fn remove_site_override(&self, site: &str) {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute("DELETE FROM site_overrides WHERE lower(site)=lower(?1)", params![site]).ok();
         conn.execute(
             "UPDATE activity_logs SET site_friendly='' WHERE lower(site)=lower(?1)",
@@ -1793,7 +1826,7 @@ impl Db {
     }
 
     pub fn get_series_overrides(&self) -> Vec<(String, String)> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = conn.prepare("SELECT pattern, name FROM series_overrides").unwrap();
         stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
             .filter_map(|r| r.ok()).collect()
@@ -1801,7 +1834,7 @@ impl Db {
 
     pub fn set_series_override(&self, pattern: &str, name: &str) {
         {
-            let conn = self.conn.lock().unwrap();
+            let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
             conn.execute(
                 "INSERT INTO series_overrides(pattern,name) VALUES(?1,?2)
                  ON CONFLICT(pattern) DO UPDATE SET name=excluded.name",
@@ -1810,21 +1843,21 @@ impl Db {
         }
         // تطبيق رجعي فوري بنمط set_site_override: LIKE غير حساس لحالة الأحرف
         // للنص اللاتيني؛ العربية بلا حالة — سقف موثّق.
-        self.conn.lock().unwrap().execute(
+        self.conn.lock().unwrap_or_else(|e| e.into_inner()).execute(
             "UPDATE activity_logs SET series=?2 WHERE instr(lower(window_title), lower(?1)) > 0",
             params![pattern, name],
         ).ok();
     }
 
     pub fn remove_series_override(&self, pattern: &str) {
-        self.conn.lock().unwrap().execute("DELETE FROM series_overrides WHERE pattern=?1", params![pattern]).ok();
+        self.conn.lock().unwrap_or_else(|e| e.into_inner()).execute("DELETE FROM series_overrides WHERE pattern=?1", params![pattern]).ok();
     }
 
     /// إعادة تسمية سلسلة عبر كل الصفوف — نقل بيانات صرف بلا إنشاء تجاوز
     /// (السقف الموثّق: صفوف مستقبلية من سياق المجلد قد تعيد الاسم القديم).
     pub fn rename_series(&self, old: &str, new: &str) {
         if old.is_empty() || new.is_empty() || new == old { return; }
-        self.conn.lock().unwrap().execute(
+        self.conn.lock().unwrap_or_else(|e| e.into_inner()).execute(
             "UPDATE activity_logs SET series=?2 WHERE series=?1",
             params![old, new],
         ).ok();
@@ -1835,7 +1868,7 @@ impl Db {
     pub fn clear_series(&self, title: &str) {
         if title.is_empty() { return; }
         self.remove_series_override(title);
-        self.conn.lock().unwrap().execute(
+        self.conn.lock().unwrap_or_else(|e| e.into_inner()).execute(
             "UPDATE activity_logs SET series='' WHERE instr(lower(window_title), lower(?1)) > 0",
             params![title],
         ).ok();
@@ -1847,7 +1880,7 @@ impl Db {
         let _ = app; // ponytail: المطابقة على العنوان الخام فقط كما اعتمدت المواصفة
         let title_l = title.to_lowercase();
         let rows: Vec<(String, String, i64)> = {
-            let conn = self.conn.lock().unwrap();
+            let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
             let mut stmt = conn.prepare("SELECT pattern, name, rowid FROM series_overrides").unwrap();
             stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap()
                 .filter_map(|r| r.ok()).collect()
@@ -1870,11 +1903,11 @@ impl Db {
         } else {
             vec![&kind, &target]
         };
-        self.conn.lock().unwrap().query_row(sql, params.as_slice(), |_| Ok(())).is_ok()
+        self.conn.lock().unwrap_or_else(|e| e.into_inner()).query_row(sql, params.as_slice(), |_| Ok(())).is_ok()
     }
 
     pub fn ignore_target(&self, kind: &str, target: &str) {
-        self.conn.lock().unwrap().execute(
+        self.conn.lock().unwrap_or_else(|e| e.into_inner()).execute(
             "INSERT OR IGNORE INTO ignored(kind,target) VALUES(?1,?2)",
             params![kind, target]).ok();
     }
@@ -1890,11 +1923,11 @@ impl Db {
         } else {
             vec![&kind, &target]
         };
-        self.conn.lock().unwrap().execute(sql, params.as_slice()).ok();
+        self.conn.lock().unwrap_or_else(|e| e.into_inner()).execute(sql, params.as_slice()).ok();
     }
 
     pub fn list_ignored(&self) -> Vec<(String, String)> {
-        self.conn.lock().unwrap()
+        self.conn.lock().unwrap_or_else(|e| e.into_inner())
             .prepare("SELECT kind, target FROM ignored ORDER BY kind, target").unwrap()
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
             .filter_map(|r| r.ok()).collect()
@@ -1906,7 +1939,7 @@ impl Db {
         } else {
             "INSERT OR IGNORE INTO archived(kind, target) VALUES('app', ?1)"
         };
-        self.conn.lock().unwrap().execute(sql, params![target]).ok();
+        self.conn.lock().unwrap_or_else(|e| e.into_inner()).execute(sql, params![target]).ok();
     }
 
     pub fn unarchive_target(&self, kind: &str, target: &str) {
@@ -1915,11 +1948,11 @@ impl Db {
         } else {
             "DELETE FROM archived WHERE kind='app' AND target=?1"
         };
-        self.conn.lock().unwrap().execute(sql, params![target]).ok();
+        self.conn.lock().unwrap_or_else(|e| e.into_inner()).execute(sql, params![target]).ok();
     }
 
     pub fn list_archived(&self) -> Vec<(String, String)> {
-        self.conn.lock().unwrap()
+        self.conn.lock().unwrap_or_else(|e| e.into_inner())
             .prepare("SELECT kind, target FROM archived ORDER BY kind, target").unwrap()
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
             .filter_map(|r| r.ok()).collect()
@@ -1988,7 +2021,7 @@ impl Db {
     /// (القائمة مشتقة من السجل — لا جدول تتبع منفصل؛ تتحدث بفتح تطبيقات جديدة.)
     pub fn get_known_apps(&self) -> Vec<(String, String)> {
         let apps: Vec<String> = {
-            let conn = self.conn.lock().unwrap();
+            let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
             let mut stmt = conn.prepare(
                 "SELECT app_name FROM activity_logs
                  WHERE app_name != ''
@@ -2009,7 +2042,7 @@ impl Db {
         // دمج بحروف متشابهة (X و x) مع إبقاء أحدث استخدام؛ استبعاد المهملات فقط
         // (المُستبعدة تبقى ظاهرة حتى يستعيدها المستخدم من الواجهة)
         let sites: Vec<String> = {
-            let conn = self.conn.lock().unwrap();
+            let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
             let mut stmt = conn.prepare(
                 "SELECT (SELECT b.site FROM activity_logs b
                          WHERE lower(b.site)=lower(a.site)
@@ -2047,13 +2080,13 @@ impl Db {
     }
 
     pub fn get_setting(&self, key: &str) -> Option<String> {
-        self.conn.lock().unwrap().query_row(
+        self.conn.lock().unwrap_or_else(|e| e.into_inner()).query_row(
             "SELECT value FROM settings WHERE key=?1", params![key], |r| r.get::<_, String>(0)
         ).ok()
     }
 
     pub fn set_setting(&self, key: &str, value: &str) {
-        self.conn.lock().unwrap().execute(
+        self.conn.lock().unwrap_or_else(|e| e.into_inner()).execute(
             "INSERT INTO settings(key,value) VALUES(?1,?2)
              ON CONFLICT(key) DO UPDATE SET value=?2",
             params![key, value],
@@ -2061,7 +2094,7 @@ impl Db {
     }
 
     pub fn friendly_name(&self, app: &str) -> String {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         if let Ok(f) = conn.query_row(
             "SELECT friendly FROM name_overrides WHERE app_id=?1", params![app], |r| r.get::<_, String>(0)
         ) {
@@ -2071,7 +2104,7 @@ impl Db {
     }
 
     pub fn list_custom_categories(&self) -> Vec<(i64, String, String, String)> {
-        self.conn.lock().unwrap()
+        self.conn.lock().unwrap_or_else(|e| e.into_inner())
             .prepare("SELECT id, kind, target, display_name FROM custom_categories ORDER BY id")
             .unwrap()
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
@@ -2079,7 +2112,7 @@ impl Db {
     }
 
     pub fn add_custom_category(&self, kind: &str, target: &str, display_name: &str) -> Option<i64> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute(
             "INSERT INTO custom_categories(kind,target,display_name) VALUES(?1,?2,?3)
              ON CONFLICT(kind,target) DO UPDATE SET display_name=excluded.display_name",
@@ -2093,14 +2126,14 @@ impl Db {
     }
 
     pub fn remove_custom_category(&self, id: i64) {
-        self.conn.lock().unwrap().execute("DELETE FROM custom_categories WHERE id=?1", params![id]).ok();
+        self.conn.lock().unwrap_or_else(|e| e.into_inner()).execute("DELETE FROM custom_categories WHERE id=?1", params![id]).ok();
     }
 
     /// لو وُجدت قاعدة مخصصة مطابقة (kind=app, target=app أو kind=site, target=site)
     /// فأعد اسم العرض، وإلا None.
     pub fn match_custom_category(&self, kind: &str, target: &str) -> Option<String> {
         if target.is_empty() { return None; }
-        self.conn.lock().unwrap().query_row(
+        self.conn.lock().unwrap_or_else(|e| e.into_inner()).query_row(
             "SELECT display_name FROM custom_categories WHERE kind=?1 AND target=?2 LIMIT 1",
             params![kind, target], |r| r.get::<_, String>(0)
         ).ok()
@@ -2108,7 +2141,7 @@ impl Db {
 
     fn has_stale_category_rows(&self) -> bool {
         // ponytail: query واحدة عند كل إقلاع؛ reclassify يشفي slug الفئات العالقة من إقلاع أول متقطع
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.query_row(
             "SELECT 1 FROM activity_logs WHERE event_type IN ('app','media')
              AND category NOT IN (SELECT name FROM categories) LIMIT 1",
@@ -2230,7 +2263,7 @@ impl Db {
     }
 
     pub fn categories(&self) -> Vec<Category> {
-        self.conn.lock().unwrap()
+        self.conn.lock().unwrap_or_else(|e| e.into_inner())
             .prepare("SELECT id, name, color, is_builtin, is_deletable, sort
                       FROM categories ORDER BY sort, id").unwrap()
             .query_map([], |r| Ok(Category {
@@ -2240,7 +2273,7 @@ impl Db {
     }
 
     pub fn category_members(&self, id: i64) -> Vec<(String, String)> {
-        self.conn.lock().unwrap()
+        self.conn.lock().unwrap_or_else(|e| e.into_inner())
             .prepare("SELECT kind, target FROM category_members WHERE category_id=?1
                       ORDER BY kind, target").unwrap()
             .query_map([id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
@@ -2260,7 +2293,7 @@ impl Db {
         title: &str,
         slug: &str,
     ) -> String {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let Ok(resolver) = CategoryResolver::load(&conn) else {
             return "أخرى".to_string();
         };
@@ -2268,7 +2301,7 @@ impl Db {
     }
 
     pub fn get_category_rules(&self) -> Vec<(i64, String, String, String, i64, i64)> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let Ok(mut stmt) = conn.prepare(
             "SELECT id, category, field, pattern, is_regex, priority FROM category_rules ORDER BY priority ASC, id ASC",
         ) else {
@@ -2313,7 +2346,7 @@ impl Db {
             return 0;
         }
         let id = {
-            let conn = self.conn.lock().unwrap();
+            let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
             let canonical: Option<String> = conn
                 .query_row(
                     "SELECT name FROM categories WHERE name=?1 OR slug=?1 ORDER BY id ASC LIMIT 1",
@@ -2343,7 +2376,7 @@ impl Db {
 
     pub fn remove_category_rule(&self, id: i64) {
         {
-            let conn = self.conn.lock().unwrap();
+            let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
             conn.execute("DELETE FROM category_rules WHERE id=?1", params![id]).ok();
         }
         self.reclassify_all();
@@ -2353,7 +2386,7 @@ impl Db {
     pub fn add_category(&self, name: &str, color: &str) -> i64 {
         let name = name.trim();
         if name.is_empty() { return 0; }
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let taken: Option<i64> = conn.query_row(
             "SELECT 1 FROM categories WHERE name=?1", params![name], |r| r.get(0)).ok();
         if taken.is_some() { return 0; }
@@ -2367,7 +2400,7 @@ impl Db {
         if new_name.is_empty() {
             return;
         }
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let old: String = conn.query_row("SELECT name FROM categories WHERE id=?1",
             params![id], |r| r.get(0)).unwrap_or_default();
         if old.is_empty() || old == new_name { return; }
@@ -2383,7 +2416,7 @@ impl Db {
     }
 
     pub fn set_category_color(&self, id: i64, color: &str) {
-        self.conn.lock().unwrap().execute(
+        self.conn.lock().unwrap_or_else(|e| e.into_inner()).execute(
             "UPDATE categories SET color=?1 WHERE id=?2", params![color, id]).ok();
     }
 
@@ -2391,7 +2424,7 @@ impl Db {
         let t = target.trim().to_lowercase();
         if t.is_empty() { return; }
         {
-            let conn = self.conn.lock().unwrap();
+            let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
             conn.execute("INSERT OR IGNORE INTO category_members(category_id,kind,target)
                 VALUES(?1,?2,?3)", params![id, kind, t]).ok();
         }
@@ -2401,14 +2434,14 @@ impl Db {
     pub fn delete_category_member(&self, kind: &str, target: &str) {
         let t = target.to_lowercase();
         {
-            let conn = self.conn.lock().unwrap();
+            let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
             conn.execute("DELETE FROM category_members WHERE kind=?1 AND target=?2", params![kind, t]).ok();
         }
         self.reclassify_all();
     }
 
     pub fn delete_category(&self, id: i64) -> bool {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let deletable: Option<i64> = conn.query_row(
             "SELECT is_deletable FROM categories WHERE id=?1", params![id], |r| r.get(0)).ok();
         if deletable != Some(1) { return false; }
@@ -2673,7 +2706,7 @@ mod tests {
         .unwrap();
         let before = db.activity_revision();
         assert_eq!(db.import_json(path.to_str().unwrap()).unwrap(), 1);
-        let conn = db.conn.lock().unwrap();
+        let conn = db.conn.lock().unwrap_or_else(|e| e.into_inner());
         let end_time: Option<i64> = conn
             .query_row("SELECT end_time FROM activity_logs WHERE window_title='main.rs'", [], |r| r.get(0))
             .unwrap();
@@ -2822,7 +2855,7 @@ mod tests {
         let id = db.insert_log(&LogEvent { event_type: "media", category: "listening", media_kind: "listening",
             friendly: "", site: "", site_friendly: "", series: "", episode: "",
             app: "spotify.desktop", title: "أغنية - spotify" }, 1000).expect("insert log");
-        let kind: String = db.conn.lock().unwrap().query_row(
+        let kind: String = db.conn.lock().unwrap_or_else(|e| e.into_inner()).query_row(
             "SELECT media_kind FROM activity_logs WHERE id=?1", params![id], |r| r.get(0)).unwrap();
         assert_eq!(kind, "listening");
     }
@@ -2866,7 +2899,7 @@ mod tests {
         let id = db.insert_log(&LogEvent { event_type: "app", category: "other", media_kind: "", friendly: "",
             site: "", site_friendly: "", series: "", episode: "", app: "x", title: "y" }, 1000).expect("insert log");
         db.close_dangling(2000);
-        let (end, dur): (i64, i64) = db.conn.lock().unwrap().query_row(
+        let (end, dur): (i64, i64) = db.conn.lock().unwrap_or_else(|e| e.into_inner()).query_row(
             "SELECT end_time, duration FROM activity_logs WHERE id=?1", params![id],
             |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!((end, dur), (2000, 1000));
@@ -2879,7 +2912,7 @@ mod tests {
             site: "", site_friendly: "", series: "", episode: "", app: "x", title: "y" }, 1000).expect("insert log");
         db1.set_setting("last_alive", "5000");
         db1.close_dangling(10000);
-        let (end, dur): (i64, i64) = db1.conn.lock().unwrap().query_row(
+        let (end, dur): (i64, i64) = db1.conn.lock().unwrap_or_else(|e| e.into_inner()).query_row(
             "SELECT end_time, duration FROM activity_logs WHERE id=?1", params![id1],
             |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!((end, dur), (5000, 4000));
@@ -2890,7 +2923,7 @@ mod tests {
             site: "", site_friendly: "", series: "", episode: "", app: "x", title: "y" }, 1000).expect("insert log");
         db2.set_setting("last_alive", "9950");
         db2.close_dangling(10000);
-        let (end, dur): (i64, i64) = db2.conn.lock().unwrap().query_row(
+        let (end, dur): (i64, i64) = db2.conn.lock().unwrap_or_else(|e| e.into_inner()).query_row(
             "SELECT end_time, duration FROM activity_logs WHERE id=?1", params![id2],
             |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!((end, dur), (10000, 9000));
@@ -2900,7 +2933,7 @@ mod tests {
         let id3 = db3.insert_log(&LogEvent { event_type: "app", category: "other", media_kind: "", friendly: "",
             site: "", site_friendly: "", series: "", episode: "", app: "x", title: "y" }, 1000).expect("insert log");
         db3.close_dangling(10000);
-        let (end, dur): (i64, i64) = db3.conn.lock().unwrap().query_row(
+        let (end, dur): (i64, i64) = db3.conn.lock().unwrap_or_else(|e| e.into_inner()).query_row(
             "SELECT end_time, duration FROM activity_logs WHERE id=?1", params![id3],
             |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!((end, dur), (10000, 9000));
@@ -2910,7 +2943,7 @@ mod tests {
         let db = tmp_db("sysevent");
         let id = db.insert_system_event("sleep", "", 1000, None).expect("insert system event");
         let (ty, det, end, dur): (String, String, Option<i64>, Option<i64>) =
-            db.conn.lock().unwrap().query_row(
+            db.conn.lock().unwrap_or_else(|e| e.into_inner()).query_row(
                 "SELECT event_type, detail, end_time, duration FROM activity_logs WHERE id=?1",
                 params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap();
         assert_eq!(ty, "system");
@@ -2920,14 +2953,14 @@ mod tests {
         assert_eq!(db.get_status(), (0, String::new(), String::new()),
             "الصف النظامي المفتوح لا يُعرض كنشاط حالي");
         db.close_log(id, 2000);
-        let (end, dur): (Option<i64>, Option<i64>) = db.conn.lock().unwrap().query_row(
+        let (end, dur): (Option<i64>, Option<i64>) = db.conn.lock().unwrap_or_else(|e| e.into_inner()).query_row(
             "SELECT end_time, duration FROM activity_logs WHERE id=?1", params![id],
             |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!(end, Some(2000));
         assert_eq!(dur, Some(1000));
 
         let boot = db.insert_system_event("boot", "", 3000, Some(3000)).expect("insert system event");
-        let (end, dur): (Option<i64>, Option<i64>) = db.conn.lock().unwrap().query_row(
+        let (end, dur): (Option<i64>, Option<i64>) = db.conn.lock().unwrap_or_else(|e| e.into_inner()).query_row(
             "SELECT end_time, duration FROM activity_logs WHERE id=?1", params![boot],
             |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!(end, Some(3000));
@@ -2986,7 +3019,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let d1 = Db::open(&path);
         {
-            let conn = d1.conn.lock().unwrap();
+            let conn = d1.conn.lock().unwrap_or_else(|e| e.into_inner());
             conn.execute("DELETE FROM category_members WHERE category_id IN
                 (SELECT id FROM categories WHERE slug='listening')", []).ok();
             conn.execute("DELETE FROM categories WHERE slug='listening'", []).ok();
@@ -3102,12 +3135,12 @@ mod tests {
         let id = db.insert_log(&LogEvent { event_type: "app", category: "other", media_kind: "",
             friendly: "", site: "", site_friendly: "", series: "", episode: "", app: "x", title: "y" }, 2000).expect("insert log");
         db.close_log(id, 1000);
-        let (end, dur): (Option<i64>, Option<i64>) = db.conn.lock().unwrap().query_row(
+        let (end, dur): (Option<i64>, Option<i64>) = db.conn.lock().unwrap_or_else(|e| e.into_inner()).query_row(
             "SELECT end_time, duration FROM activity_logs WHERE id=?1", params![id],
             |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!((end, dur), (Some(2000), Some(0)));
         let sid = db.insert_system_event("away", "", 2000, Some(1000)).expect("insert system event");
-        let dur: Option<i64> = db.conn.lock().unwrap().query_row(
+        let dur: Option<i64> = db.conn.lock().unwrap_or_else(|e| e.into_inner()).query_row(
             "SELECT duration FROM activity_logs WHERE id=?1", params![sid], |r| r.get(0)).unwrap();
         assert_eq!(dur, Some(0));
     }
@@ -3119,7 +3152,7 @@ mod tests {
             friendly: "", site: "", site_friendly: "", series: "", episode: "", app: "x", title: "y" }, 2000).expect("insert log");
         db.set_setting("last_alive", "500");
         db.close_dangling(10000);
-        let (end, dur): (Option<i64>, Option<i64>) = db.conn.lock().unwrap().query_row(
+        let (end, dur): (Option<i64>, Option<i64>) = db.conn.lock().unwrap_or_else(|e| e.into_inner()).query_row(
             "SELECT end_time, duration FROM activity_logs WHERE id=?1", params![id],
             |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!((end, dur), (Some(2000), Some(0)));
@@ -3846,7 +3879,7 @@ mod tests {
     #[test]
     fn open_enables_wal_normal_sync_and_busy_timeout() {
         let db = tmp_db("pragmas");
-        let conn = db.conn.lock().unwrap();
+        let conn = db.conn.lock().unwrap_or_else(|e| e.into_inner());
         let journal: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
         let sync: i64 = conn.query_row("PRAGMA synchronous", [], |r| r.get(0)).unwrap();
         let timeout: i64 = conn.query_row("PRAGMA busy_timeout", [], |r| r.get(0)).unwrap();
@@ -3887,7 +3920,7 @@ mod tests {
         };
 
         let db = Db::open(&path);
-        let conn = db.conn.lock().unwrap();
+        let conn = db.conn.lock().unwrap_or_else(|e| e.into_inner());
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         let schema_after: i64 = conn.query_row("PRAGMA schema_version", [], |r| r.get(0)).unwrap();
         let revision_after: i64 = conn.query_row(
@@ -3909,7 +3942,7 @@ mod tests {
     #[test]
     fn overlap_queries_use_range_and_end_indexes() {
         let db = tmp_db("range-plan");
-        let conn = db.conn.lock().unwrap();
+        let conn = db.conn.lock().unwrap_or_else(|e| e.into_inner());
         for (cols, extra) in [
             ("id,start_time,duration,end_time", ""),
             ("event_type,app_name,category,site,start_time,duration,end_time", "AND event_type != 'system'"),
@@ -3984,7 +4017,7 @@ mod tests {
             ).unwrap();
         }
         let db = Db::open(&path);
-        let conn = db.conn.lock().unwrap();
+        let conn = db.conn.lock().unwrap_or_else(|e| e.into_inner());
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         let end_time: i64 = conn.query_row(
             "SELECT end_time FROM activity_logs WHERE window_title='legacy'", [], |r| r.get(0)).unwrap();
@@ -4010,7 +4043,7 @@ mod tests {
         db.close_log(id, 1100);
         let bad = LogEvent { event_type: "invalid", ..test_event("bad", "bad") };
         assert!(db.insert_log(&bad, 2000).is_none(), "a failed insert must return None");
-        db.conn.lock().unwrap().execute_batch(
+        db.conn.lock().unwrap_or_else(|e| e.into_inner()).execute_batch(
             "CREATE TRIGGER fail_system BEFORE INSERT ON activity_logs
              WHEN NEW.event_type='system' BEGIN SELECT RAISE(ABORT,'boom'); END;"
         ).unwrap();
@@ -4073,7 +4106,7 @@ mod tests {
         let id = db.add_category("مؤقت", "#123456");
         db.add_category_member(id, "app", "testapp");
         let _ = db.delete_category(id);
-        let conn = db.conn.lock().unwrap();
+        let conn = db.conn.lock().unwrap_or_else(|e| e.into_inner());
         let count: i64 = conn
             .query_row("SELECT COUNT(*) FROM category_members WHERE category_id=?1", params![id], |r| r.get(0))
             .unwrap();
@@ -4185,7 +4218,7 @@ mod tests {
     fn reports_series_and_content_exclude_system_events() {
         let db = tmp_db("reports-no-system");
         let id = db.insert_system_event("boot", "System title", 1000, Some(2000)).expect("system event");
-        db.conn.lock().unwrap().execute_batch(&format!(
+        db.conn.lock().unwrap_or_else(|e| e.into_inner()).execute_batch(&format!(
             "UPDATE activity_logs SET friendly_name='Sys', site='system.test', site_friendly='System Site',
              series='SysSeries', episode='S1E1', media_kind='video', category='media' WHERE id={id};"
         )).unwrap();
@@ -4231,7 +4264,7 @@ mod tests {
         let before = db.activity_revision();
         assert_eq!(db.prune_logs(now), 2);
         assert_eq!(db.activity_revision(), before + 1, "bulk prune bumps revision once");
-        let trigger: i64 = db.conn.lock().unwrap()
+        let trigger: i64 = db.conn.lock().unwrap_or_else(|e| e.into_inner())
             .query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name='trg_activity_logs_rev_delete'", [], |r| r.get(0))
             .unwrap();
         assert_eq!(trigger, 1, "delete trigger restored after prune");
@@ -4251,7 +4284,7 @@ mod tests {
         let before = db.activity_revision();
         let sidecar = db.restore_from(backup_path.to_str().unwrap(), true).unwrap();
         assert!(db.activity_revision() > before, "restore invalidates activity caches");
-        let conn = db.conn.lock().unwrap();
+        let conn = db.conn.lock().unwrap_or_else(|e| e.into_inner());
         let triggers: i64 = conn
             .query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name LIKE 'trg_activity_logs_rev_%'", [], |r| r.get(0))
             .unwrap();
@@ -4333,7 +4366,7 @@ mod tests {
         assert_eq!(db.set_category_rule("ghostcat", "title", "rust", 0, 0), 0);
         assert!(db.get_category_rules().is_empty());
         db.insert_log(&test_event("editor", "Rust 2024"), 1000).expect("insert log");
-        db.conn.lock().unwrap().execute_batch(
+        db.conn.lock().unwrap_or_else(|e| e.into_inner()).execute_batch(
             "INSERT INTO category_rules(category, field, pattern, is_regex, priority)
              VALUES('ghostcat','title','rust',0,0); PRAGMA user_version=2;"
         ).unwrap();

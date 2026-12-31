@@ -246,28 +246,55 @@ fn refresh_desktop_caches(data_dir: &Path) {
 }
 
 fn stop_linux_daemon() -> Result<(), String> {
-    let _ = Command::new("systemctl")
-        .args(["--user", "disable", "--now", "rasid.service"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+    let _ = std::process::Command::new("systemctl")
+        .args(["--user", "stop", "rasid.service"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .status();
-    let _ = Command::new("pkill")
-        .args(["-x", "rasid-daemon"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    for _ in 0..40 {
-        match Command::new("pgrep")
-            .args(["-x", "rasid-daemon"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-        {
-            Ok(status) if !status.success() => return Ok(()),
-            Ok(_) => {}
-            Err(_) => return Ok(()),
+    let roots: Vec<std::path::PathBuf> = {
+        let mut roots = Vec::new();
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(parent) = exe.parent() {
+                roots.push(parent.to_path_buf());
+            }
         }
-        thread::sleep(Duration::from_millis(50));
+        if let Some(data) = dirs::data_local_dir() {
+            roots.push(data.join("rasid/bin"));
+        }
+        roots
+    };
+    let ours = || -> Vec<String> {
+        let Ok(output) = std::process::Command::new("pgrep")
+            .args(["-x", "rasid-daemon"])
+            .output()
+        else {
+            return Vec::new();
+        };
+        String::from_utf8_lossy(&output.stdout)
+            .split_whitespace()
+            .filter(|pid| {
+                let Ok(exe) = std::fs::read_link(format!("/proc/{pid}/exe")) else {
+                    return false;
+                };
+                let exe = exe.canonicalize().unwrap_or(exe);
+                roots.iter().any(|root| {
+                    let root = root.canonicalize().unwrap_or_else(|_| root.clone());
+                    exe.starts_with(&root)
+                })
+            })
+            .map(str::to_string)
+            .collect()
+    };
+    for pid in ours() {
+        let _ = std::process::Command::new("kill")
+            .args(["-TERM", &pid])
+            .status();
+    }
+    for _ in 0..40 {
+        if ours().is_empty() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
     Err("rasid-daemon did not stop".into())
 }

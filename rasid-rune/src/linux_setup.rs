@@ -8,6 +8,20 @@ const EXTENSION_METADATA: &str = include_str!("../../packaging/rasid@saqr/metada
 const KWIN_JS: &str = include_str!("../../packaging/kwin-rasid/contents/code/main.js");
 const KWIN_METADATA: &str = include_str!("../../packaging/kwin-rasid/metadata.json");
 
+fn xdg_data_home(home: impl AsRef<std::path::Path>) -> std::path::PathBuf {
+    match std::env::var_os("XDG_DATA_HOME") {
+        Some(v) if !v.is_empty() => std::path::PathBuf::from(v),
+        _ => home.as_ref().join(".local/share"),
+    }
+}
+
+fn xdg_config_home(home: impl AsRef<std::path::Path>) -> std::path::PathBuf {
+    match std::env::var_os("XDG_CONFIG_HOME") {
+        Some(v) if !v.is_empty() => std::path::PathBuf::from(v),
+        _ => home.as_ref().join(".config"),
+    }
+}
+
 fn session_hints() -> String {
     let mut hints = [
         std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default(),
@@ -43,22 +57,21 @@ fn write_file_if_changed(path: &Path, content: &str) -> bool {
 }
 
 fn install_gnome_extension(home: &Path) -> bool {
-    let dir = home
-        .join(".local/share/gnome-shell/extensions/rasid@saqr");
+    let dir = xdg_data_home(&home).join("gnome-shell/extensions/rasid@saqr");
     let meta = write_file_if_changed(&dir.join("metadata.json"), EXTENSION_METADATA);
     let js = write_file_if_changed(&dir.join("extension.js"), EXTENSION_JS);
     meta || js
 }
 
 fn install_kwin_script(home: &Path) -> bool {
-    let dir = home.join(".local/share/kwin/scripts/kwin-rasid");
+    let dir = xdg_data_home(&home).join("kwin/scripts/kwin-rasid");
     let meta = write_file_if_changed(&dir.join("metadata.json"), KWIN_METADATA);
     let js = write_file_if_changed(&dir.join("contents/code/main.js"), KWIN_JS);
     meta || js
 }
 
 fn enable_kwinrc(home: &Path) -> bool {
-    let path = home.join(".config/kwinrc");
+    let path = xdg_config_home(&home).join("kwinrc");
     let mut lines: Vec<String> = fs::read_to_string(&path)
         .unwrap_or_default()
         .lines()
@@ -223,7 +236,7 @@ fn autostart_plan(marker: bool, autostart_exists: bool, daemon_available: bool) 
 }
 
 fn autostart_marker(home: &Path) -> PathBuf {
-    home.join(".local/share/rasid/autostart_initialized")
+    xdg_data_home(&home).join("rasid/autostart_initialized")
 }
 
 fn write_marker(home: &Path) {
@@ -236,7 +249,7 @@ fn write_marker(home: &Path) {
 
 fn ensure_autostart(home: &Path, daemon: Option<&Path>) {
     let marker = autostart_marker(home);
-    let autostart = home.join(".config/autostart/rasid.desktop");
+    let autostart = xdg_config_home(&home).join("autostart/rasid.desktop");
     match autostart_plan(marker.exists(), autostart.exists(), daemon.is_some()) {
         AutostartAction::RunInstall => {
             if let Some(daemon) = daemon {
@@ -376,7 +389,7 @@ mod tests {
         let home = tmp_home("gnome");
         assert!(install_gnome_extension(&home));
         assert!(!install_gnome_extension(&home));
-        let dir = home.join(".local/share/gnome-shell/extensions/rasid@saqr");
+        let dir = xdg_data_home(&home).join("gnome-shell/extensions/rasid@saqr");
         assert_eq!(fs::read_to_string(dir.join("extension.js")).unwrap(), EXTENSION_JS);
         assert_eq!(fs::read_to_string(dir.join("metadata.json")).unwrap(), EXTENSION_METADATA);
         fs::write(dir.join("extension.js"), "old").unwrap();
@@ -390,7 +403,7 @@ mod tests {
         let home = tmp_home("kwin");
         assert!(install_kwin_script(&home));
         assert!(!install_kwin_script(&home));
-        let dir = home.join(".local/share/kwin/scripts/kwin-rasid");
+        let dir = xdg_data_home(&home).join("kwin/scripts/kwin-rasid");
         assert_eq!(fs::read_to_string(dir.join("metadata.json")).unwrap(), KWIN_METADATA);
         assert_eq!(
             fs::read_to_string(dir.join("contents/code/main.js")).unwrap(),
@@ -454,7 +467,7 @@ mod tests {
     fn enable_kwinrc_creates_and_updates_plugins_section() {
         let home = tmp_home("kwinrc");
         assert!(enable_kwinrc(&home));
-        let path = home.join(".config/kwinrc");
+        let path = xdg_config_home(&home).join("kwinrc");
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
             "[Plugins]\nkwin-rasidEnabled=true\n"
@@ -475,7 +488,7 @@ mod tests {
     #[test]
     fn ensure_autostart_marks_existing_install_without_running_daemon() {
         let home = tmp_home("marker");
-        let autostart = home.join(".config/autostart/rasid.desktop");
+        let autostart = xdg_config_home(&home).join("autostart/rasid.desktop");
         fs::create_dir_all(autostart.parent().unwrap()).unwrap();
         fs::write(&autostart, "existing").unwrap();
         ensure_autostart(&home, None);

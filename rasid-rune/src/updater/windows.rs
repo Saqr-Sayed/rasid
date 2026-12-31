@@ -36,7 +36,7 @@ pub(super) fn apply_update(old_exe: &Path, pid: u32) -> bool {
         Ok(path) => path,
         Err(e) => fail_update(old_exe, format!("failed to locate helper executable: {e}")),
     };
-    if let Err(e) = fs::copy(&current_exe, old_exe) {
+    if let Err(e) = atomic_replace_exe(&current_exe, old_exe, std::process::id()) {
         fail_update(
             old_exe,
             format!("failed to replace {}: {e}", old_exe.display()),
@@ -49,6 +49,40 @@ pub(super) fn apply_update(old_exe: &Path, pid: u32) -> bool {
         );
     }
     true
+}
+
+fn atomic_replace_exe(src: &Path, dst: &Path, pid: u32) -> Result<(), String> {
+    let file_name = dst.file_name().and_then(|n| n.to_str()).unwrap_or("rasid-rune.exe");
+    let tmp = dst.with_file_name(format!(".{file_name}.new-{pid}"));
+    let backup = dst.with_file_name(format!(".{file_name}.old-{pid}"));
+    let _ = fs::remove_file(&tmp);
+    let _ = fs::remove_file(&backup);
+    fs::copy(src, &tmp).map_err(|e| format!("copy failed: {e}"))?;
+    let src_len = fs::metadata(src).map_err(|e| e.to_string())?.len();
+    let tmp_len = fs::metadata(&tmp).map_err(|e| e.to_string())?.len();
+    if src_len != tmp_len {
+        let _ = fs::remove_file(&tmp);
+        return Err("copy size mismatch".into());
+    }
+    if dst.exists() {
+        fs::rename(dst, &backup).map_err(|e| {
+            let _ = fs::remove_file(&tmp);
+            format!("backup failed: {e}")
+        })?;
+    }
+    match fs::rename(&tmp, dst) {
+        Ok(()) => {
+            let _ = fs::remove_file(&backup);
+            Ok(())
+        }
+        Err(e) => {
+            if backup.exists() {
+                let _ = fs::rename(&backup, dst);
+            }
+            let _ = fs::remove_file(&tmp);
+            Err(format!("replace failed: {e}"))
+        }
+    }
 }
 
 fn fail_update(old_exe: &Path, message: String) -> ! {

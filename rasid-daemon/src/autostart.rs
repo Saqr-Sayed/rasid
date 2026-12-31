@@ -1,14 +1,34 @@
 use std::path::{Path, PathBuf};
 
 pub fn autostart_path() -> PathBuf {
-    dirs::home_dir()
-        .unwrap_or_default()
-        .join(".config/autostart/rasid.desktop")
+    dirs::config_dir().unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".config")).join("autostart/rasid.desktop")
 }
 
-pub fn desktop_content(exe: &str) -> String {
+pub fn escape_exec_arg(arg: &str) -> String {
+    let escaped = arg.replace('%', "%%");
+    if escaped.chars().any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '\\' | '$' | '`')) {
+        format!("\"{}\"", escaped.replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$").replace('`', "\\`"))
+    } else {
+        escaped
+    }
+}
+
+fn desktop_exec(exe: &str) -> String {
+    if let Some(rest) = exe.strip_prefix("flatpak run ") {
+        let mut out = vec!["flatpak".to_string(), "run".to_string()];
+        for token in rest.split_whitespace() {
+            out.push(escape_exec_arg(token));
+        }
+        out.join(" ")
+    } else {
+        escape_exec_arg(exe)
+    }
+}
+
+fn desktop_content(exe: &str) -> String {
     format!(
-        "[Desktop Entry]\nType=Application\nName=Rasid\nExec={exe}\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n"
+        "[Desktop Entry]\nType=Application\nName=Rasid\nExec={}\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n",
+        desktop_exec(exe)
     )
 }
 
@@ -113,5 +133,13 @@ mod tests {
         assert!(!file.exists());
         assert!(uninstall_at(&file).is_ok()); // idempotent: missing file is not an error
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn desktop_exec_escapes_spaces_and_percent() {
+        let content = desktop_content("/opt/My App/100%/rasid-daemon");
+        assert!(content.contains("Exec=\"/opt/My App/100%%/rasid-daemon\""), "{content}");
+        let fp = autostart_exe(Some("com.saqr.rasid"), "/ignored");
+        assert!(desktop_content(&fp).contains("Exec=flatpak run --command=rasid-daemon com.saqr.rasid"));
     }
 }
