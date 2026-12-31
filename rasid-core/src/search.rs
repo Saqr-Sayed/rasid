@@ -35,6 +35,21 @@ fn weekday_from_saturday(date: chrono::NaiveDate) -> i64 {
     }
 }
 
+fn phrase_at(haystack: &str, needle: &str) -> Option<(usize, usize)> {
+    haystack.match_indices(needle).find_map(|(start, _)| {
+        let end = start + needle.len();
+        let before_ok = haystack[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric());
+        let after_ok = haystack[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_alphanumeric());
+        (before_ok && after_ok).then_some((start, end))
+    })
+}
+
 pub fn parse(query: &str) -> SearchQuery {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -101,10 +116,10 @@ pub fn parse_at(query: &str, now: i64) -> SearchQuery {
         ("اليوم", today_mid, now),
     ];
     for (phrase, from, to) in phrases {
-        if lower.contains(phrase) {
+        if let Some((start, end)) = phrase_at(&lower, phrase) {
             out.from = Some(*from);
             out.to = Some(*to);
-            lower = lower.replace(phrase, " ");
+            lower.replace_range(start..end, " ");
             break;
         }
     }
@@ -175,6 +190,22 @@ mod tests {
         let arabic = parse_at("موقع:youtube.com فئة:media", now);
         assert_eq!(arabic.site.as_deref(), Some("youtube.com"));
         assert_eq!(arabic.category.as_deref(), Some("media"));
+    }
+
+    #[test]
+    fn phrases_respect_word_boundaries() {
+        let now = ts(2026, 10, 12, 12, 0);
+        assert_eq!(parse_at("todays", now).text, "todays");
+        assert!(parse_at("todays", now).from.is_none());
+        assert_eq!(parse_at("اليومية", now).text, "اليومية");
+        assert!(parse_at("اليومية", now).from.is_none());
+        assert_eq!(parse_at("أمسك", now).text, "أمسك");
+        assert!(parse_at("أمسك", now).from.is_none());
+        assert_eq!(parse_at("last weekly", now).text, "last weekly");
+        assert!(parse_at("last weekly", now).from.is_none());
+        let q = parse_at("today dashboard", now);
+        assert_eq!(q.from, Some(ts(2026, 10, 12, 0, 0)));
+        assert_eq!(q.text, "dashboard");
     }
 
     #[test]

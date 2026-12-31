@@ -169,7 +169,7 @@ pub fn limit_warnings(logs: &[DayLog], limits: &[LimitRule], now_sec: i64) -> Ha
         }
         let used = rule_used_secs(logs, rule, now_sec) as f64 / 60.0;
         let max = rule.minutes as f64;
-        if used >= max * WARNING_RATIO && used <= max {
+        if used >= max * WARNING_RATIO && used < max {
             warnings.insert(rule.key(), used);
         }
     }
@@ -391,7 +391,9 @@ mod tests {
         };
         assert!(limit_warnings(&[at(39)], &limits, ts(2026, 10, 10, 12, 0)).is_empty());
         assert!(limit_warnings(&[at(40)], &limits, ts(2026, 10, 10, 12, 0)).contains_key("app:firefox"));
-        assert!(limit_warnings(&[at(50)], &limits, ts(2026, 10, 10, 12, 0)).contains_key("app:firefox"));
+        assert!(limit_warnings(&[at(49)], &limits, ts(2026, 10, 10, 12, 0)).contains_key("app:firefox"));
+        assert!(limit_warnings(&[at(50)], &limits, ts(2026, 10, 10, 12, 0)).is_empty(),
+            "exactly at the limit is not an approaching warning");
         let over = [at(51)];
         assert!(limit_warnings(&over, &limits, ts(2026, 10, 10, 12, 0)).is_empty());
         assert!(evaluate_limits(&over, &limits, ts(2026, 10, 10, 12, 0)).contains_key("app:firefox"));

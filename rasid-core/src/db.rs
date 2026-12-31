@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::classifier::{builtin_name, short_name};
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 const REV_INSERT_TRIGGER: &str = "CREATE TRIGGER IF NOT EXISTS trg_activity_logs_rev_insert
 AFTER INSERT ON activity_logs BEGIN
@@ -83,6 +83,8 @@ pub struct LogEntry {
     pub series: String,
     pub episode: String,
     pub detail: String,
+    #[serde(default)]
+    pub media_kind: String,
 }
 
 fn clip_row(
@@ -215,6 +217,20 @@ impl CategoryResolver {
             rows.collect::<rusqlite::Result<Vec<(String, String)>>>()
                 .map_err(|e| format!("load site member: {e}"))?
         };
+        let mut by_slug = HashMap::new();
+        let mut by_key = HashMap::new();
+        {
+            let mut stmt = conn.prepare("SELECT slug, name FROM categories ORDER BY id ASC")
+                .map_err(|e| format!("load categories: {e}"))?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                .map_err(|e| format!("load categories: {e}"))?;
+            for row in rows {
+                let (slug, name) = row.map_err(|e| format!("load category: {e}"))?;
+                by_slug.entry(slug.clone()).or_insert_with(|| name.clone());
+                by_key.entry(name.clone()).or_insert_with(|| name.clone());
+                by_key.entry(slug).or_insert_with(|| name.clone());
+            }
+        }
         let rules = {
             let mut stmt = conn.prepare(
                 "SELECT category, field, pattern, is_regex FROM category_rules
@@ -228,7 +244,9 @@ impl CategoryResolver {
             for row in rows {
                 let (category, field, pattern, is_regex) =
                     row.map_err(|e| format!("load category rule: {e}"))?;
-                if category.trim().is_empty() { continue; }
+                let Some(category) = by_key.get(category.trim()).cloned() else {
+                    continue;
+                };
                 let pattern = if is_regex != 0 {
                     RulePattern::Regex(
                         regex::RegexBuilder::new(&pattern)
@@ -243,17 +261,6 @@ impl CategoryResolver {
             }
             out
         };
-        let mut by_slug = HashMap::new();
-        {
-            let mut stmt = conn.prepare("SELECT slug, name FROM categories ORDER BY id ASC")
-                .map_err(|e| format!("load categories: {e}"))?;
-            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-                .map_err(|e| format!("load categories: {e}"))?;
-            for row in rows {
-                let (slug, name) = row.map_err(|e| format!("load category: {e}"))?;
-                by_slug.entry(slug).or_insert(name);
-            }
-        }
         Ok(Self { app_members, site_members, rules, by_slug })
     }
 
@@ -594,6 +601,15 @@ impl Db {
                         ON activity_logs(start_time) WHERE duration IS NULL;"
                 ).map_err(|e| format!("migrate range indexes: {e}"))?;
             }
+            if version < 3 {
+                conn.execute_batch(
+                    "UPDATE category_rules
+                        SET category = (SELECT c.name FROM categories c WHERE c.slug = category_rules.category)
+                      WHERE category IN (SELECT slug FROM categories)
+                        AND category NOT IN (SELECT name FROM categories);
+                     DELETE FROM category_rules WHERE category NOT IN (SELECT name FROM categories);"
+                ).map_err(|e| format!("migrate category rules: {e}"))?;
+            }
             (version < 1, version < SCHEMA_VERSION)
         };
         let was_seeded = self.seed_if_empty()?;
@@ -608,12 +624,20 @@ impl Db {
             self.backfill_series()?;
             self.backfill_sites_result()?;
         }
-        if needs_v2 {
+        if needs_v2 || self.needs_version_marker()? {
             let conn = self.conn.lock().map_err(|_| "database lock poisoned".to_string())?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(|e| format!("record schema version: {e}"))?;
         }
         Ok(())
+    }
+
+    fn needs_version_marker(&self) -> Result<bool, String> {
+        let conn = self.conn.lock().map_err(|_| "database lock poisoned".to_string())?;
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .map_err(|e| format!("read schema version: {e}"))?;
+        Ok(version < SCHEMA_VERSION)
     }
 
     pub fn insert_log(&self, e: &LogEvent, t: i64) -> Option<i64> {
@@ -686,7 +710,7 @@ impl Db {
     }
 
     const LOG_COLS: &'static str = "id,event_type,app_name,window_title,start_time,end_time,duration,
-        friendly_name,site,site_friendly,category,series,episode,detail";
+        friendly_name,site,site_friendly,category,series,episode,detail,media_kind";
 
     fn row_to_entry(r: &rusqlite::Row) -> rusqlite::Result<LogEntry> {
         Ok(LogEntry {
@@ -695,7 +719,7 @@ impl Db {
             end_time: r.get(5)?, duration: r.get(6)?,
             friendly_name: r.get(7)?, site: r.get(8)?, site_friendly: r.get(9)?,
             category: r.get(10)?, series: r.get(11)?, episode: r.get(12)?,
-            detail: r.get(13)?,
+            detail: r.get(13)?, media_kind: r.get(14)?,
         })
     }
 
@@ -785,18 +809,7 @@ impl Db {
             .map_err(|e| format!("cannot query export rows: {e}"))?;
         let mut count = 0usize;
         for row in rows {
-            let mut entry = row.map_err(|e| format!("cannot read export row: {e}"))?;
-            let (start_time, duration, end_time, _) = clip_row(
-                entry.start_time,
-                entry.duration,
-                entry.end_time,
-                from,
-                to_excl,
-                now,
-            );
-            entry.start_time = start_time;
-            entry.duration = duration;
-            entry.end_time = end_time;
+            let entry = row.map_err(|e| format!("cannot read export row: {e}"))?;
             visit(entry)?;
             count += 1;
         }
@@ -813,7 +826,13 @@ impl Db {
     }
 
     pub fn search(&self, q: &str) -> Vec<LogEntry> {
-        let parsed = crate::search::parse(q);
+        self.search_at(q, crate::tracker::unix_now())
+    }
+
+    pub fn search_at(&self, q: &str, now: i64) -> Vec<LogEntry> {
+        let parsed = crate::search::parse_at(q, now);
+        let from_filter = parsed.from;
+        let to_filter = parsed.to;
         let text = parsed.text.trim().to_string();
         let mut where_parts: Vec<String> = Vec::new();
         let mut args: Vec<rusqlite::types::Value> = Vec::new();
@@ -860,11 +879,17 @@ impl Db {
             where_parts.push("LOWER(category) LIKE ? ESCAPE '\\'".to_string());
             args.push(like_pattern(&category.to_lowercase()).into());
         }
-        if let Some(from) = parsed.from {
-            where_parts.push("start_time >= ?".to_string());
+        if let Some(from) = from_filter {
+            where_parts.push(
+                "(CASE WHEN duration IS NULL THEN MAX(?, start_time)
+                       ELSE start_time + MAX(duration,0) END > ? OR start_time >= ?)"
+                    .to_string(),
+            );
+            args.push(now.into());
+            args.push(from.into());
             args.push(from.into());
         }
-        if let Some(to) = parsed.to {
+        if let Some(to) = to_filter {
             where_parts.push("start_time <= ?".to_string());
             args.push(to.into());
         }
@@ -885,6 +910,18 @@ impl Db {
             Ok(iter) => iter.filter_map(|r| r.ok()).collect(),
             Err(_) => Vec::new(),
         };
+        if from_filter.is_some() || to_filter.is_some() {
+            let clip_from = from_filter.unwrap_or(i64::MIN);
+            let clip_to = to_filter.map(|t| t.saturating_add(1)).unwrap_or(i64::MAX);
+            return rows.into_iter().map(|mut e| {
+                let (start_time, duration, end_time, _) =
+                    clip_row(e.start_time, e.duration, e.end_time, clip_from, clip_to, now);
+                e.start_time = start_time;
+                e.duration = duration;
+                e.end_time = end_time;
+                e
+            }).collect();
+        }
         rows
     }
     /// Non-system tracked seconds in `[from, to]`.
@@ -920,23 +957,36 @@ impl Db {
     }
 
     pub fn get_report_at(&self, from: i64, to: i64, group_by: &str, now: i64) -> Vec<(String, i64)> {
-        let col = match group_by {
-            "app" => "friendly_name",
-            "category" => "category",
-            "site" => "COALESCE(NULLIF(site_friendly,''), site)",
-            "series" => "series",
-            _ => return Vec::new(),
-        };
         let to_excl = to.saturating_add(1);
         let conn = self.conn.lock().unwrap();
-        let sql = format!(
-            "{}SELECT grp, SUM(MAX(0, MIN(
+        let sum = "SUM(MAX(0, MIN(
                  CASE WHEN duration IS NULL THEN MAX(?3, start_time)
                       ELSE start_time + MAX(duration,0) END, ?2)
-                 - MAX(start_time, ?1))) AS total FROM overlap
-             WHERE grp != '' GROUP BY grp ORDER BY total DESC",
-            overlap_cte(&format!("{col} AS grp,start_time,duration,end_time"), "")
-        );
+                 - MAX(start_time, ?1)))";
+        let sql = match group_by {
+            "site" => format!(
+                "{}SELECT MAX(disp) AS grp, {sum} AS total FROM overlap
+                 WHERE grp != '' GROUP BY grp ORDER BY total DESC",
+                overlap_cte(
+                    "LOWER(COALESCE(NULLIF(site_friendly,''), site)) AS grp, \
+                     COALESCE(NULLIF(site_friendly,''), site) AS disp,start_time,duration,end_time",
+                    ""
+                )
+            ),
+            "app" | "category" | "series" => {
+                let col = match group_by {
+                    "app" => "friendly_name",
+                    "category" => "category",
+                    _ => "series",
+                };
+                format!(
+                    "{}SELECT grp, {sum} AS total FROM overlap
+                     WHERE grp != '' GROUP BY grp ORDER BY total DESC",
+                    overlap_cte(&format!("{col} AS grp,start_time,duration,end_time"), "")
+                )
+            }
+            _ => return Vec::new(),
+        };
         let Ok(mut stmt) = conn.prepare(&sql) else {
             return Vec::new();
         };
@@ -1038,6 +1088,10 @@ impl Db {
     }
 
     pub fn set_limit(&self, target: &str, kind: &str, minutes: i64) {
+        let target = target.trim();
+        if target.is_empty() || minutes <= 0 {
+            return;
+        }
         let conn = self.conn.lock().unwrap();
         conn.execute(
             "INSERT INTO limits(target,kind,daily_minutes) VALUES(?1,?2,?3)
@@ -1060,6 +1114,10 @@ impl Db {
     }
 
     pub fn set_limit_schedule(&self, target: &str, kind: &str, minutes: i64, start: i64, end: i64, mask: i64) {
+        let target = target.trim();
+        if target.is_empty() || minutes <= 0 {
+            return;
+        }
         let start = start.clamp(0, 1440);
         let end = end.clamp(0, 1440);
         let mask = mask.clamp(0, 127);
@@ -1088,6 +1146,10 @@ impl Db {
     }
 
     pub fn set_goal(&self, target: &str, kind: &str, minutes: i64, direction: &str) {
+        let target = target.trim();
+        if target.is_empty() {
+            return;
+        }
         let kind = if matches!(kind, "app" | "category" | "site") { kind } else { "app" };
         let direction = if matches!(direction, "max" | "min") { direction } else { "max" };
         let minutes = minutes.max(1);
@@ -1343,9 +1405,25 @@ impl Db {
             if !matches!(log.event_type.as_str(), "system" | "app" | "media") {
                 continue;
             }
-            let end_time = match log.duration {
-                Some(duration) => Some(log.start_time.saturating_add(duration.max(0))),
-                None => log.end_time,
+            if log.start_time < 0 {
+                return Err("invalid log entry: negative start_time".into());
+            }
+            let (end_time, duration) = match (log.duration, log.end_time) {
+                (Some(d), _) => {
+                    if d < 0 {
+                        return Err("invalid log entry: negative duration".into());
+                    }
+                    let end = log.start_time.checked_add(d)
+                        .ok_or_else(|| "invalid log entry: duration overflow".to_string())?;
+                    (Some(end), Some(d))
+                }
+                (None, Some(end)) => {
+                    if end < log.start_time {
+                        return Err("invalid log entry: end before start".into());
+                    }
+                    (Some(end), Some(end - log.start_time))
+                }
+                (None, None) => (None, None),
             };
             let fresh = tx
                 .execute(
@@ -1357,32 +1435,38 @@ impl Db {
                         log.app_name,
                         log.window_title,
                         log.start_time,
-                        end_time,
-                        log.duration
+                        end_time.unwrap_or(-1),
+                        duration.unwrap_or(-1)
                     ],
                 )
                 .map_err(|e| format!("import lookup failed: {e}"))?;
             if fresh == 0 {
                 continue;
             }
+            let media_kind = if log.media_kind.is_empty() {
+                crate::classifier::enrich(&log.app_name, &log.window_title).media_kind.to_string()
+            } else {
+                log.media_kind
+            };
             tx.execute(
                 "INSERT INTO activity_logs(event_type,app_name,window_title,start_time,end_time,duration,
-                     friendly_name,site,site_friendly,category,series,episode,detail)
-                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+                     friendly_name,site,site_friendly,category,series,episode,detail,media_kind)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
                 params![
                     log.event_type,
                     log.app_name,
                     log.window_title,
                     log.start_time,
                     end_time,
-                    log.duration,
+                    duration,
                     log.friendly_name,
                     log.site,
                     log.site_friendly,
                     log.category,
                     log.series,
                     log.episode,
-                    log.detail
+                    log.detail,
+                    media_kind
                 ],
             )
             .map_err(|e| format!("import insert failed: {e}"))?;
@@ -1396,7 +1480,7 @@ impl Db {
         for note in backup.review_notes {
             tx.execute(
                 "INSERT INTO settings(key,value) VALUES(?1,?2)
-                 ON CONFLICT(key) DO UPDATE SET value=?2",
+                 ON CONFLICT(key) DO NOTHING",
                 params![format!("review_note:{}", note.week), note.note],
             )
             .map_err(|e| format!("import note failed: {e}"))?;
@@ -1609,7 +1693,13 @@ impl Db {
     }
 
     pub fn remove_name_override(&self, app_id: &str) {
-        self.conn.lock().unwrap().execute("DELETE FROM name_overrides WHERE app_id=?1", params![app_id]).ok();
+        let fallback = builtin_name(app_id).unwrap_or_else(|| short_name(app_id));
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM name_overrides WHERE app_id=?1", params![app_id]).ok();
+        conn.execute(
+            "UPDATE activity_logs SET friendly_name=?2 WHERE app_name=?1",
+            params![app_id, fallback],
+        ).ok();
     }
 
     /// تحديث رجعي لاسم العرض في صفوف السجل التاريخية.
@@ -1629,7 +1719,8 @@ impl Db {
 
     fn get_site_override(&self, site: &str) -> Option<String> {
         self.conn.lock().unwrap().query_row(
-            "SELECT friendly FROM site_overrides WHERE site=?1", params![site], |r| r.get::<_, String>(0)
+            "SELECT friendly FROM site_overrides WHERE lower(site)=lower(?1) ORDER BY rowid DESC LIMIT 1",
+            params![site], |r| r.get::<_, String>(0)
         ).ok()
     }
 
@@ -1638,22 +1729,25 @@ impl Db {
     }
 
     pub fn set_site_override(&self, site: &str, friendly: &str) {
-        {
-            let conn = self.conn.lock().unwrap();
-            conn.execute(
-                "INSERT INTO site_overrides(site,friendly) VALUES(?1,?2)
-                 ON CONFLICT(site) DO UPDATE SET friendly=?2",
-                params![site, friendly],
-            ).ok();
-        }
-        self.conn.lock().unwrap().execute(
-            "UPDATE activity_logs SET site_friendly=?2 WHERE site=?1",
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM site_overrides WHERE lower(site)=lower(?1)", params![site]).ok();
+        conn.execute(
+            "INSERT INTO site_overrides(site,friendly) VALUES(?1,?2)",
+            params![site, friendly],
+        ).ok();
+        conn.execute(
+            "UPDATE activity_logs SET site_friendly=?2 WHERE lower(site)=lower(?1)",
             params![site, friendly],
         ).ok();
     }
 
     pub fn remove_site_override(&self, site: &str) {
-        self.conn.lock().unwrap().execute("DELETE FROM site_overrides WHERE site=?1", params![site]).ok();
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM site_overrides WHERE lower(site)=lower(?1)", params![site]).ok();
+        conn.execute(
+            "UPDATE activity_logs SET site_friendly='' WHERE lower(site)=lower(?1)",
+            params![site],
+        ).ok();
     }
 
     pub fn get_series_overrides(&self) -> Vec<(String, String)> {
@@ -1798,7 +1892,11 @@ impl Db {
     }
 
     fn backfill_sites_result(&self) -> Result<(), String> {
-        let overrides: HashMap<String, String> = self.get_site_overrides().into_iter().collect();
+        let overrides: HashMap<String, String> = self
+            .get_site_overrides()
+            .into_iter()
+            .map(|(site, friendly)| (site.to_lowercase(), friendly))
+            .collect();
         let rows: Vec<(i64, String, String, String, String)> = {
             let conn = self.conn.lock().map_err(|_| "database lock poisoned".to_string())?;
             let mut stmt = conn.prepare(
@@ -1826,7 +1924,7 @@ impl Db {
         let mut updates = Vec::new();
         for (id, app, title, old_site, old_friendly) in rows {
             let e = crate::classifier::enrich(&app, &title);
-            let friendly = overrides.get(&e.site).cloned().unwrap_or_else(|| e.site.clone());
+            let friendly = overrides.get(&e.site.to_lowercase()).cloned().unwrap_or_else(|| e.site.clone());
             if e.site != old_site || friendly != old_friendly {
                 updates.push((id, e.site, friendly));
             }
@@ -1871,10 +1969,14 @@ impl Db {
         let sites: Vec<String> = {
             let conn = self.conn.lock().unwrap();
             let mut stmt = conn.prepare(
-                "SELECT site FROM activity_logs
-                 WHERE site != ''
-                   AND lower(site) NOT IN (SELECT lower(target) FROM archived WHERE kind='site')
-                 GROUP BY lower(site) ORDER BY MAX(start_time) DESC"
+                "SELECT (SELECT b.site FROM activity_logs b
+                         WHERE lower(b.site)=lower(a.site)
+                         ORDER BY b.start_time DESC, b.id DESC LIMIT 1) AS site,
+                        MAX(a.start_time) AS latest
+                 FROM activity_logs a
+                 WHERE a.site != ''
+                   AND lower(a.site) NOT IN (SELECT lower(target) FROM archived WHERE kind='site')
+                 GROUP BY lower(a.site) ORDER BY latest DESC"
             ).unwrap();
             stmt.query_map([], |r| r.get::<_, String>(0)).unwrap()
                 .filter_map(|r| r.ok()).collect()
@@ -2152,7 +2254,8 @@ impl Db {
         is_regex: i64,
         priority: i64,
     ) -> i64 {
-        if category.trim().is_empty()
+        let category = category.trim();
+        if category.is_empty()
             || pattern.trim().is_empty()
             || !matches!(field, "app" | "site" | "title")
         {
@@ -2169,6 +2272,18 @@ impl Db {
         }
         let id = {
             let conn = self.conn.lock().unwrap();
+            let canonical: Option<String> = conn
+                .query_row(
+                    "SELECT name FROM categories WHERE name=?1 OR slug=?1 ORDER BY id ASC LIMIT 1",
+                    params![category],
+                    |r| r.get(0),
+                )
+                .optional()
+                .ok()
+                .flatten();
+            let Some(category) = canonical else {
+                return 0;
+            };
             if conn
                 .execute(
                     "INSERT INTO category_rules(category, field, pattern, is_regex, priority) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -2206,6 +2321,10 @@ impl Db {
     }
 
     pub fn rename_category(&self, id: i64, new_name: &str) {
+        let new_name = new_name.trim();
+        if new_name.is_empty() {
+            return;
+        }
         let conn = self.conn.lock().unwrap();
         let old: String = conn.query_row("SELECT name FROM categories WHERE id=?1",
             params![id], |r| r.get(0)).unwrap_or_default();
@@ -2443,6 +2562,63 @@ mod tests {
     }
 
     #[test]
+    fn json_export_keeps_full_rows_media_kind_and_existing_notes() {
+        let db = tmp_db("json-full");
+        let ev = LogEvent {
+            event_type: "media", category: "media", media_kind: "listening", friendly: "Spotify",
+            site: "", site_friendly: "", series: "S", episode: "E", app: "spotify",
+            title: "Song",
+        };
+        let id = db.insert_log(&ev, 1000).expect("insert log");
+        db.close_log(id, 5000);
+        let path = std::env::temp_dir().join(format!("rasid-json-full-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(db.export_json(2000, 3000, path.to_str().unwrap()).unwrap(), 1);
+        let raw = std::fs::read_to_string(&path).unwrap();
+        let parsed: JsonBackup = serde_json::from_str(&raw).unwrap();
+        assert_eq!((parsed.logs[0].start_time, parsed.logs[0].duration), (1000, Some(4000)),
+            "range export keeps the original row instead of clipping");
+        assert_eq!(parsed.logs[0].media_kind, "listening");
+
+        let dst_path = std::env::temp_dir().join(format!("rasid-json-full-dst-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&dst_path);
+        let dst = Db::open(&dst_path);
+        dst.set_setting("review_note:9000", "keep mine");
+        let import_path = std::env::temp_dir().join(format!("rasid-json-full-note-{}.json", std::process::id()));
+        let backup = serde_json::json!({
+            "version": 1, "exported_at": 0, "from": 0, "to": 10000, "logs": [],
+            "review_notes": [{"week": 9000, "note": "imported note"}]
+        });
+        std::fs::write(&import_path, backup.to_string()).unwrap();
+        assert_eq!(dst.import_json(import_path.to_str().unwrap()).unwrap(), 0);
+        assert_eq!(dst.get_setting("review_note:9000").as_deref(), Some("keep mine"));
+        assert_eq!(dst.import_json(path.to_str().unwrap()).unwrap(), 1);
+        let rows = dst.get_timeline(0, 9999);
+        assert_eq!(rows[0].media_kind, "listening");
+        assert_eq!(dst.import_json(path.to_str().unwrap()).unwrap(), 0,
+            "unclipped export reimport into same data is a duplicate");
+        for p in [&path, &dst_path, &import_path] {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
+    #[test]
+    fn import_rejects_negative_and_non_finite_ranges() {
+        let db = tmp_db("import-invalid");
+        let path = std::env::temp_dir().join(format!("rasid-invalid-{}.json", std::process::id()));
+        for raw in [
+            r#"{"version":1,"exported_at":0,"from":0,"to":1,"logs":[{"id":0,"event_type":"app","app_name":"a","window_title":"t","start_time":-1,"end_time":null,"duration":null,"friendly_name":"","site":"","site_friendly":"","category":"c","series":"","episode":"","detail":""}],"review_notes":[]}"#,
+            r#"{"version":1,"exported_at":0,"from":0,"to":1,"logs":[{"id":0,"event_type":"app","app_name":"a","window_title":"t","start_time":10,"end_time":5,"duration":null,"friendly_name":"","site":"","site_friendly":"","category":"c","series":"","episode":"","detail":""}],"review_notes":[]}"#,
+            r#"{"version":1,"exported_at":0,"from":0,"to":1,"logs":[{"id":0,"event_type":"app","app_name":"a","window_title":"t","start_time":10,"end_time":null,"duration":-5,"friendly_name":"","site":"","site_friendly":"","category":"c","series":"","episode":"","detail":""}],"review_notes":[]}"#,
+        ] {
+            std::fs::write(&path, raw).unwrap();
+            assert!(db.import_json(path.to_str().unwrap()).is_err());
+            assert!(db.get_timeline(0, 9999).is_empty());
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn import_normalizes_end_time_dedupes_in_file_and_bumps_revision_once() {
         let db = tmp_db("import-normalize");
         let path = std::env::temp_dir().join(format!("rasid-import-norm-{}.json", std::process::id()));
@@ -2469,6 +2645,34 @@ mod tests {
         assert_eq!(db.import_json(path.to_str().unwrap()).unwrap(), 0);
         assert_eq!(db.activity_revision(), before + 1);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn search_clips_cross_midnight_entries_to_requested_day() {
+        use chrono::{Local, TimeZone};
+        let now = Local.with_ymd_and_hms(2026, 10, 12, 12, 0, 0).unwrap().timestamp();
+        let today_mid = Local.with_ymd_and_hms(2026, 10, 12, 0, 0, 0).unwrap().timestamp();
+        let y_start = Local.with_ymd_and_hms(2026, 10, 11, 23, 0, 0).unwrap().timestamp();
+        let y_end = Local.with_ymd_and_hms(2026, 10, 12, 1, 0, 0).unwrap().timestamp();
+        let db = tmp_db("search-clip");
+        let mut crossing = test_event("editor", "crossing");
+        let id = db.insert_log(&crossing, y_start).expect("insert crossing");
+        db.close_log(id, y_end);
+        crossing.title = "yesterday only";
+        let old_start = Local.with_ymd_and_hms(2026, 10, 11, 22, 0, 0).unwrap().timestamp();
+        let old = db.insert_log(&crossing, old_start).expect("insert old");
+        db.close_log(old, old_start + 1800);
+
+        let today = db.search_at("today", now);
+        assert_eq!(today.len(), 1);
+        assert_eq!(today[0].window_title, "crossing");
+        assert_eq!(today[0].start_time, today_mid);
+        assert_eq!(today[0].duration, Some(3600));
+        let yesterday = db.search_at("yesterday", now);
+        assert_eq!(yesterday.len(), 2);
+        let cross = yesterday.iter().find(|e| e.window_title == "crossing").unwrap();
+        assert_eq!(cross.start_time, y_start);
+        assert_eq!(cross.duration, Some(y_end - y_start - 3600), "only yesterday's hour");
     }
 
     #[test]
@@ -3129,6 +3333,41 @@ mod tests {
         assert!(db.get_site_overrides().is_empty());
     }
 
+    #[test] fn remove_name_override_restores_builtin_on_history() {
+        let db = tmp_db("remove-name");
+        let e = LogEvent { event_type: "app", category: "browsing", media_kind: "", friendly: "فايرفوكس",
+            site: "", site_friendly: "", series: "", episode: "", app: "org.mozilla.firefox.desktop", title: "t" };
+        let id = db.insert_log(&e, 1000).expect("insert log");
+        db.close_log(id, 1100);
+        db.set_name_override("org.mozilla.firefox.desktop", "متصفحي");
+        assert_eq!(db.get_timeline(0, 9999)[0].friendly_name, "متصفحي");
+        db.remove_name_override("org.mozilla.firefox.desktop");
+        assert_eq!(db.get_timeline(0, 9999)[0].friendly_name, "فايرفوكس");
+    }
+
+    #[test]
+    fn site_override_is_case_insensitive_and_removal_restores_rows() {
+        let db = tmp_db("site-case");
+        for (site, start) in [("YouTube", 1000), ("youtube", 2000)] {
+            let e = LogEvent { event_type: "app", category: "media", media_kind: "", friendly: "فايرفوكس",
+                site, site_friendly: site, series: "", episode: "",
+                app: "org.mozilla.firefox.desktop", title: "t" };
+            let id = db.insert_log(&e, start).expect("insert log");
+            db.close_log(id, start + 100);
+        }
+        db.set_site_override("YOUTUBE", "يوتيوب");
+        let rows = db.get_timeline(0, 9999);
+        assert!(rows.iter().all(|r| r.site_friendly == "يوتيوب"), "override updates all case variants");
+        assert_eq!(db.get_known_sites().len(), 1, "case variants merge");
+        assert_eq!(db.get_report(0, 9999, "site"), vec![("يوتيوب".to_string(), 200)]);
+        db.remove_site_override("youtube");
+        let rows = db.get_timeline(0, 9999);
+        assert!(rows.iter().all(|r| r.site_friendly.is_empty()), "history restored after removal");
+        let rep = db.get_report(0, 9999, "site");
+        assert_eq!(rep.len(), 1, "case variants group together");
+        assert_eq!(rep[0].1, 200);
+    }
+
     #[test] fn rename_app_is_retroactive() {
         let db = tmp_db("retroapp");
         let e = LogEvent { event_type: "app", category: "browsing", media_kind: "", friendly: "فايرفوكس",
@@ -3638,13 +3877,13 @@ mod tests {
         ev.category = "إنتاجية";
         let crossing = db.insert_log(&ev, 1000).expect("insert crossing");
         db.close_log(crossing, 5000);
-        ev.title = "ends exactly at from".into();
+        ev.title = "ends exactly at from";
         let before = db.insert_log(&ev, 1000).expect("insert before");
         db.close_log(before, 3000);
-        ev.title = "starts at to".into();
+        ev.title = "starts at to";
         let edge = db.insert_log(&ev, 4000).expect("insert edge");
         db.close_log(edge, 4000);
-        ev.title = "open before".into();
+        ev.title = "open before";
         let open = db.insert_log(&ev, 1000).expect("insert open");
 
         let rows = db.get_timeline_at(3000, 3999, 3500);
@@ -3693,7 +3932,7 @@ mod tests {
             "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_open_start'", [], |r| r.get(0)).unwrap();
         let trigger: i64 = conn.query_row(
             "SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name='trg_activity_logs_rev_update'", [], |r| r.get(0)).unwrap();
-        assert_eq!(version, 2);
+        assert_eq!(version, SCHEMA_VERSION);
         assert_eq!(end_time, 13600, "closed rows get an indexable end_time");
         assert_eq!((idx_end, idx_open, trigger), (1, 1, 1));
         drop(conn);
@@ -3958,6 +4197,47 @@ mod tests {
     }
 
     #[test]
+    fn ghost_category_rule_is_rejected_and_cleaned_on_upgrade() {
+        let path = std::env::temp_dir().join(format!("rasid-db-ghost-{}.db", std::process::id()));
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+        let db = Db::open(&path);
+        assert_eq!(db.set_category_rule("ghostcat", "title", "rust", 0, 0), 0);
+        assert!(db.get_category_rules().is_empty());
+        db.insert_log(&test_event("editor", "Rust 2024"), 1000).expect("insert log");
+        db.conn.lock().unwrap().execute_batch(
+            "INSERT INTO category_rules(category, field, pattern, is_regex, priority)
+             VALUES('ghostcat','title','rust',0,0); PRAGMA user_version=2;"
+        ).unwrap();
+        assert_eq!(db.resolve_category_with_title("editor", "", "Rust 2024", "productivity"), "إنتاجية");
+        drop(db);
+        let db = Db::open(&path);
+        assert!(db.get_category_rules().is_empty(), "upgrade removes ghost rules");
+        drop(db);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
+
+    #[test]
+    fn invalid_limits_goals_are_rejected() {
+        let db = tmp_db("invalid-limits");
+        db.set_limit("   ", "app", 30);
+        db.set_limit("firefox", "app", 0);
+        db.set_limit_schedule(" ", "site", 30, 0, 60, 1);
+        db.set_limit_schedule("youtube", "site", -5, 0, 60, 1);
+        db.set_goal("", "app", 30, "max");
+        assert!(db.get_limits().is_empty());
+        assert!(db.get_goals().is_empty());
+        db.set_limit(" YouTube ", "site", 30);
+        db.set_limit_schedule("  ", "site", 0, 0, 0, 0);
+        db.set_goal(" firefox ", "site", 0, "min");
+        assert_eq!(db.get_limits(), vec![("YouTube".into(), "site".into(), 30)]);
+        assert_eq!(db.get_goals(), vec![("firefox".into(), "site".into(), 1, "min".into())]);
+    }
+
+    #[test]
     fn category_rules_precedence_regex_and_reclassify() {
         let path = std::env::temp_dir().join(format!("rasid-db-rules-{}.db", std::process::id()));
         let _ = std::fs::remove_file(&path);
@@ -3987,8 +4267,8 @@ mod tests {
         let rows = db.get_timeline(0, 3000);
         assert!(rows.iter().any(|r| r.id == id && r.category == "coding"));
         db.remove_category_rule(r1);
-        assert_eq!(db.resolve_category_with_title("editor", "", "Rust 2024", "productivity"), "reading");
-        assert_eq!(db.search("cat:reading").len(), 1);
+        assert_eq!(db.resolve_category_with_title("editor", "", "Rust 2024", "productivity"), "قراءة");
+        assert_eq!(db.search("cat:قراءة").len(), 1);
         db.remove_category_rule(r2);
         assert!(!db.get_category_rules().iter().any(|r| r.0 == r1 || r.0 == r2));
         assert_eq!(db.search("app:editor").len(), 1);

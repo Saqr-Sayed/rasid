@@ -25,6 +25,16 @@ fn badge(label: String, color: Color) -> El {
         )
 }
 
+fn site_label(r: &TimelineRow) -> Option<String> {
+    if r.site.is_empty() {
+        None
+    } else if r.site_friendly.is_empty() {
+        Some(r.site.clone())
+    } else {
+        Some(r.site_friendly.clone())
+    }
+}
+
 fn row_el(
     r: &TimelineRow,
     expanded: bool,
@@ -50,8 +60,8 @@ fn row_el(
             r.app_label(),
             category_label(lang, &r.category),
         ];
-        if !r.site.is_empty() {
-            parts.push(r.site.clone());
+        if let Some(site) = site_label(r) {
+            parts.push(site);
         }
         if !r.window_title.is_empty() {
             parts.push(r.window_title.clone());
@@ -128,9 +138,9 @@ fn row_el(
                     .color(p.ink)
                     .shrink(),
             );
-        if !r.site.is_empty() {
+        if let Some(site) = site_label(r) {
             line = line.child(
-                text(r.site.clone())
+                text(site)
                     .font(common::style(12.5, 700.0))
                     .color(p.accent)
                     .shrink(),
@@ -195,8 +205,8 @@ fn row_el(
                     p,
                 ))
                 .child(detail_line(category_label(lang, &r.category), p));
-            if !r.site.is_empty() {
-                detail = detail.child(detail_line(r.site.clone(), p));
+            if let Some(site) = site_label(r) {
+                detail = detail.child(detail_line(site, p));
             }
             let series_episode: Vec<String> = [r.series.clone(), r.episode.clone()]
                 .into_iter()

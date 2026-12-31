@@ -22,9 +22,7 @@ pub const OBJECT_PATH: &str = "/com/saqr/rasid";
 
 /// Wire row: (id, event_type, app_name, window_title, start_time,
 /// end_time(-1 = open), duration(-1 = ongoing), friendly_name, site,
-/// category, series, episode, detail).
-///
-/// Note: `site_friendly` is not transmitted; [`row_to_entry`] restores it as empty.
+/// site_friendly, category, series, episode, detail).
 pub type Row = (
     i64,
     String,
@@ -33,6 +31,7 @@ pub type Row = (
     i64,
     i64,
     i64,
+    String,
     String,
     String,
     String,
@@ -255,11 +254,12 @@ pub fn row_to_entry(r: Row) -> LogEntry {
         duration: if r.6 < 0 { None } else { Some(r.6) },
         friendly_name: r.7,
         site: r.8,
-        site_friendly: String::new(),
-        category: r.9,
-        series: r.10,
-        episode: r.11,
-        detail: r.12,
+        site_friendly: r.9,
+        category: r.10,
+        series: r.11,
+        episode: r.12,
+        detail: r.13,
+        media_kind: String::new(),
     }
 }
 
@@ -275,6 +275,7 @@ pub fn log_to_row(e: &LogEntry) -> Row {
         e.duration.unwrap_or(-1),
         e.friendly_name.clone(),
         e.site.clone(),
+        e.site_friendly.clone(),
         e.category.clone(),
         e.series.clone(),
         e.episode.clone(),
@@ -914,6 +915,7 @@ mod tests {
             series: "S".into(),
             episode: "E1".into(),
             detail: "".into(),
+            media_kind: "".into(),
         };
         let back = row_to_entry(log_to_row(&entry));
         assert_eq!(back.id, 7);
@@ -921,8 +923,7 @@ mod tests {
         assert_eq!(back.duration, None);
         assert_eq!(back.app_name, "firefox");
         assert_eq!(back.series, "S");
-        // site_friendly is not on the wire (matches daemon to_row).
-        assert_eq!(back.site_friendly, "");
+        assert_eq!(back.site_friendly, "Example");
     }
 
     fn tmp_client(name: &str) -> DataClient {
