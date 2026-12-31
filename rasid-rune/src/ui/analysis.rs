@@ -128,7 +128,11 @@ pub fn page(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
         .min_h(0.0)
         .gap(14.0);
     if scrollable {
-        body = body.scroll(ScrollSpec { stick_bottom: false }).gap(10.0);
+        body = body
+            .scroll(ScrollSpec { stick_bottom: false })
+            .scroll_edge_fade(18.0)
+            .scroll_margin(18.0)
+            .gap(10.0);
     }
     common::panel(p)
         .key("analysis-card")

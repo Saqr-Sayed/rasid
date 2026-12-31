@@ -455,7 +455,15 @@ fn schedule_editor(
                             p,
                             Some(84.0),
                         )
-                        .placeholder(format_time_minute(rule.start_minute), p.ink_muted),
+                        .placeholder(format_time_minute(rule.start_minute), p.ink_muted)
+                        .on_submit({
+                            let kind = save_kind.clone();
+                            let target = save_target.clone();
+                            let tag = save_tag.clone();
+                            move |s: &mut State, _tx| {
+                                save_schedule_row(s, &kind, &target, &tag)
+                            }
+                        }),
                     )
                     .child(
                         map_field(
@@ -466,7 +474,15 @@ fn schedule_editor(
                             p,
                             Some(84.0),
                         )
-                        .placeholder(format_time_minute(rule.end_minute), p.ink_muted),
+                        .placeholder(format_time_minute(rule.end_minute), p.ink_muted)
+                        .on_submit({
+                            let kind = save_kind.clone();
+                            let target = save_target.clone();
+                            let tag = save_tag.clone();
+                            move |s: &mut State, _tx| {
+                                save_schedule_row(s, &kind, &target, &tag)
+                            }
+                        }),
                     )
                     .child(
                         common::text_button(
@@ -565,12 +581,14 @@ fn goals_section(s: &State, p: Palette, lang: Lang) -> El {
         .label(t(lang, "settings.goals.targetPlaceholder"))
         .placeholder(t(lang, "settings.goals.targetPlaceholder"), p.ink_muted)
         .on_edit(|s: &mut State| &mut s.goal_target)
+        .on_submit(|s: &mut State, _tx| s.add_goal())
         .w_full();
     let minutes_field = common::field(&s.goal_minutes, p, 34.0)
         .key("goal-add-minutes")
         .label(t(lang, "settings.goals.minutesPlaceholder"))
         .placeholder(t(lang, "settings.goals.minutesPlaceholder"), p.ink_muted)
         .on_edit(|s: &mut State| &mut s.goal_minutes)
+        .on_submit(|s: &mut State, _tx| s.add_goal())
         .w_full();
     let add_row = row()
         .key("goal-add-row")
@@ -685,7 +703,7 @@ fn goals_section(s: &State, p: Palette, lang: Lang) -> El {
                             .border(1.0, p.border)
                             .child(
                                 text(kind_label)
-                                    .font(common::style(11.0, 700.0))
+                                    .font(common::style(12.0, 700.0))
                                     .color(p.ink_muted),
                             ),
                     )
@@ -744,6 +762,7 @@ fn categories_section(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
         .label(t(lang, "settings.categories.name"))
         .placeholder(t(lang, "settings.categories.name"), p.ink_muted)
         .on_edit(|s: &mut State| &mut s.add_cat_name)
+        .on_submit(|s: &mut State, _tx| add_category(s))
         .w_full();
     let add_color = common::field(&s.add_cat_color, p, 34.0)
         .key("cat-add-color")
@@ -751,6 +770,7 @@ fn categories_section(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
         .dir(Direction::Ltr)
         .placeholder("#8c8199", p.ink_muted)
         .on_edit(|s: &mut State| &mut s.add_cat_color)
+        .on_submit(|s: &mut State, _tx| add_category(s))
         .w_full();
     let add_row = row()
         .key("cat-add-row")
@@ -813,18 +833,21 @@ fn categories_section(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
         .label(t(lang, "settings.rules.categoryPlaceholder"))
         .placeholder(t(lang, "settings.rules.categoryPlaceholder"), p.ink_muted)
         .on_edit(|s: &mut State| &mut s.rule_category)
+        .on_submit(|s: &mut State, _tx| s.add_category_rule())
         .w_full();
     let pattern_field = common::field(&s.rule_pattern, p, 34.0)
         .key("rule-pattern")
         .label(t(lang, "settings.rules.patternPlaceholder"))
         .placeholder(t(lang, "settings.rules.patternPlaceholder"), p.ink_muted)
         .on_edit(|s: &mut State| &mut s.rule_pattern)
+        .on_submit(|s: &mut State, _tx| s.add_category_rule())
         .w_full();
     let priority_field = common::field(&s.rule_priority, p, 34.0)
         .key("rule-priority")
         .label(t(lang, "settings.rules.priorityPlaceholder"))
         .placeholder("0", p.ink_muted)
         .on_edit(|s: &mut State| &mut s.rule_priority)
+        .on_submit(|s: &mut State, _tx| s.add_category_rule())
         .w_full();
     let rule_row = row()
         .key("rule-add-row")
@@ -1144,7 +1167,11 @@ fn categories_section(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
             p,
             Some(110.0),
         )
-        .key(format!("cat-limit-input-{id}"));
+        .key(format!("cat-limit-input-{id}"))
+        .on_submit({
+            let cat_name = cat_name.clone();
+            move |s: &mut State, _tx| set_limit_row(s, "category", &cat_name)
+        });
         let mut limit_row = row()
             .key(format!("cat-limit-row-{id}"))
             .w_full()
@@ -1258,7 +1285,7 @@ fn categories_section(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
                                 .border(1.0, p.border)
                                 .child(
                                     text(kind_label)
-                                        .font(common::style(11.0, 700.0))
+                                        .font(common::style(12.0, 700.0))
                                         .color(p.ink_muted),
                                 ),
                         )
@@ -1335,7 +1362,8 @@ fn categories_section(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
                         p,
                         None,
                     )
-                    .min_w(160.0),
+                    .min_w(160.0)
+                    .on_submit(move |s: &mut State, _tx| add_member(s, id)),
                 )
                 .child(
                     common::primary_button(
@@ -1375,7 +1403,7 @@ fn list_row(
         .child(
             text(target.to_string())
                 .dir(Direction::Ltr)
-                .font(common::style(11.5, 500.0))
+                .font(common::style(12.0, 500.0))
                 .color(p.ink_muted)
                 .truncate(),
         );
@@ -1390,7 +1418,7 @@ fn list_row(
                 .border(1.0, p.border)
                 .child(
                     text(t(lang, "settings.lists.ignored"))
-                        .font(common::style(11.0, 700.0))
+                        .font(common::style(12.0, 700.0))
                         .color(p.ink_muted),
                 ),
         );
@@ -1496,7 +1524,12 @@ fn list_row(
         &display_owned,
         p,
         None,
-    );
+    )
+    .on_submit({
+        let kind = kind.to_string();
+        let target = target_owned.clone();
+        move |s: &mut State, _tx| rename_row(s, &kind, &target)
+    });
     let rename_group = labeled_group(
         &format!("list-rename-field-{kind}-{target}"),
         t(lang, "settings.lists.displayName"),
@@ -1532,7 +1565,12 @@ fn list_row(
             &t(lang, "settings.lists.categoryPlaceholder"),
             p,
             None,
-        );
+        )
+        .on_submit({
+            let kind = kind.to_string();
+            let target = target_owned.clone();
+            move |s: &mut State, _tx| categorize_row(s, &kind, &target)
+        });
         category_group = Some(
             labeled_group(
                 &format!("list-cat-field-{kind}-{target}"),
@@ -1579,7 +1617,12 @@ fn list_row(
         &t(lang, "settings.lists.limitPlaceholder"),
         p,
         Some(110.0),
-    );
+    )
+    .on_submit({
+        let kind = kind.to_string();
+        let target = target_owned.clone();
+        move |s: &mut State, _tx| set_limit_row(s, &kind, &target)
+    });
     let mut limit_controls = row()
         .w_full()
         .flex_wrap()
@@ -2599,6 +2642,8 @@ pub fn page(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
         .min_w(0.0)
         .min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: false })
+        .scroll_edge_fade(18.0)
+        .scroll_margin(18.0)
         .gap(14.0)
         .padding(2.0);
     if let Some((key, is_error)) = &s.settings_notice {

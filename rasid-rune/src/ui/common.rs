@@ -73,7 +73,7 @@ pub fn keycap(keys: &str, p: Palette) -> El {
         .child(
             text(keys.to_string())
                 .dir(Direction::Ltr)
-                .font(style(10.5, 700.0))
+                .font(style(12.0, 700.0))
                 .color(p.ink_muted),
         )
 }

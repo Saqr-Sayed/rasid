@@ -228,7 +228,8 @@ fn rail_button(
     el()
         .key(key)
         .role("button")
-        .label(label)
+        .label(label.clone())
+        .help(label)
         .shortcut_hint(shortcut)
         .focusable(true)
         .press_on_return()
@@ -255,7 +256,8 @@ fn update_button(s: &State, p: Palette, lang: Lang) -> Option<El> {
     let mut button = el()
         .key("nav-update")
         .role("button")
-        .label(label)
+        .label(label.clone())
+        .help(label)
         .size(42.0, 42.0)
         .center()
         .radius(12.0)
@@ -355,6 +357,7 @@ fn toolbar(s: &State, p: Palette, lang: Lang) -> El {
             .key("settings-back")
             .role("button")
             .label(crate::i18n::t(lang, "settings.back"))
+            .help(crate::i18n::t(lang, "settings.back"))
             .shortcut_hint("Esc")
             .focusable(true)
             .press_on_return()
@@ -414,7 +417,7 @@ fn toolbar(s: &State, p: Palette, lang: Lang) -> El {
                 )
                 .child(
                     text(t(lang, tag_key))
-                        .font(common::style(11.5, 600.0))
+                        .font(common::style(12.0, 600.0))
                         .color(p.ink_muted),
                 ),
         )

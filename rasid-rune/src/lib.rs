@@ -817,6 +817,27 @@ fn now_secs() -> i64 {
         .unwrap_or(0)
 }
 
+fn page_scroll_key(s: &State) -> Option<&'static str> {
+    match s.view {
+        View::Overview => Some("overview-main"),
+        View::Insights => {
+            let empty = s
+                .snapshot
+                .insights
+                .as_ref()
+                .is_some_and(|i| i.week_total == 0 && i.prev_week_total == 0);
+            Some(if empty {
+                "insights-empty-scroll"
+            } else {
+                "insights-page-scroll"
+            })
+        }
+        View::Analysis => Some("analysis-body"),
+        View::Timeline => Some("tl-scroll"),
+        View::Settings => Some("settings-body"),
+    }
+}
+
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let handled = match &ev.key {
         Key::Escape if ev.mods.is_empty() && s.view == View::Settings => {
@@ -846,6 +867,22 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         _ if ev.is_command(',') => {
             s.toggle_settings();
             true
+        }
+        Key::PageUp if ev.mods.is_empty() => {
+            if let Some(key) = page_scroll_key(s) {
+                tx.scroll_page(key, -1);
+                true
+            } else {
+                false
+            }
+        }
+        Key::PageDown if ev.mods.is_empty() => {
+            if let Some(key) = page_scroll_key(s) {
+                tx.scroll_page(key, 1);
+                true
+            } else {
+                false
+            }
         }
         _ => false,
     };
@@ -2250,6 +2287,25 @@ mod tests {
             .into_iter()
             .find(|e| e.key.as_deref() == Some(key))
             .unwrap_or_else(|| panic!("missing element {key}"))
+    }
+
+    #[test]
+    fn empty_insights_state_offers_direct_actions() {
+        let mut state = State::default();
+        scene_insights(&mut state);
+        state.snapshot.insights = Some(crate::logic::insights::Insights::default());
+        let mut rt = Runtime::new(
+            state,
+            ui::view,
+            (1400.0, 900.0),
+            Env { system_dark: false, scale: 1.0 },
+        );
+        rt.frame(0.0);
+        assert!(rt.find("insights-empty-hero").is_some());
+        assert!(rt.find("insights-open-settings").is_some());
+        rt.click("insights-add-goal");
+        assert_eq!(rt.state.view, View::Settings);
+        assert_eq!(rt.state.settings_tab, SettingsTab::Goals);
     }
 
     #[test]

@@ -9,6 +9,17 @@ use crate::i18n::{category_label, num, t, t_count, tf, tf_count, Lang};
 use crate::logic::dates;
 use crate::logic::format::{event_duration, format_duration_lang};
 use crate::theme::Palette;
+use crate::{SettingsTab, State, View};
+
+fn open_goals_tab(s: &mut State) {
+    s.settings_tab = SettingsTab::Goals;
+    s.switch_view(View::Settings);
+}
+
+fn open_settings_tab(s: &mut State) {
+    s.settings_tab = SettingsTab::General;
+    s.switch_view(View::Settings);
+}
 
 fn share_of(secs: i64, total: i64) -> f32 {
     if total <= 0 || secs <= 0 {
@@ -198,7 +209,7 @@ fn heatmap_section(s: &crate::State, p: Palette, lang: Lang) -> El {
         .center_y()
         .child(
             text(t(lang, "insights.heat.less"))
-                .font(common::style(11.0, 600.0))
+                .font(common::style(12.0, 600.0))
                 .color(p.ink_muted),
         );
     for alpha in [0.0f32, 0.35, 0.7, 1.0] {
@@ -211,7 +222,7 @@ fn heatmap_section(s: &crate::State, p: Palette, lang: Lang) -> El {
     }
     legend = legend.child(
         text(t(lang, "insights.heat.more"))
-            .font(common::style(11.0, 600.0))
+            .font(common::style(12.0, 600.0))
             .color(p.ink_muted),
     );
     let mut grid = col()
@@ -240,7 +251,7 @@ fn heatmap_section(s: &crate::State, p: Palette, lang: Lang) -> El {
         let mut row_cells = row().w_full().dir(Direction::Ltr).gap(3.0).center_y();
         row_cells = row_cells.child(
             text(t(lang, &format!("weekdays.short.{d}")))
-                .font(common::style(11.0, 700.0))
+                .font(common::style(12.0, 700.0))
                 .color(p.ink_muted)
                 .w(38.0)
                 .shrink(),
@@ -277,7 +288,7 @@ fn heatmap_section(s: &crate::State, p: Palette, lang: Lang) -> El {
                 .center()
                 .child(
                     text(label)
-                        .font(common::style(10.0, 600.0))
+                        .font(common::style(12.0, 600.0))
                         .color(p.ink_muted),
                 ),
         );
@@ -297,12 +308,22 @@ fn goal_cards(s: &crate::State, p: Palette, lang: Lang) -> El {
                 .color(p.ink),
         );
     if s.snapshot.goal_progress.is_empty() {
-        return col_goals.child(
-            text(t(lang, "insights.noGoals"))
-                .key("insights-no-goals")
-                .font(common::style(12.5, 500.0))
-                .color(p.ink_muted),
-        );
+        return col_goals
+            .child(
+                text(t(lang, "insights.noGoals"))
+                    .key("insights-no-goals")
+                    .font(common::style(12.5, 500.0))
+                    .color(p.ink_muted),
+            )
+            .child(
+                common::text_button(
+                    "insights-no-goals-add",
+                    &t(lang, "settings.goals.add"),
+                    p,
+                    false,
+                )
+                .on_press(open_goals_tab),
+            );
     }
     let mut cards = row().key("goal-cards").w_full().flex_wrap().gap(12.0);
     for gp in &s.snapshot.goal_progress {
@@ -352,7 +373,7 @@ fn goal_cards(s: &crate::State, p: Palette, lang: Lang) -> El {
                     )
                     .child(
                         text(direction)
-                            .font(common::style(11.0, 700.0))
+                            .font(common::style(12.0, 700.0))
                             .color(p.ink_muted),
                     ),
             )
@@ -391,7 +412,7 @@ fn goal_cards(s: &crate::State, p: Palette, lang: Lang) -> El {
                     )
                     .child(
                         text(streak)
-                            .font(common::style(11.5, 600.0))
+                            .font(common::style(12.0, 600.0))
                             .color(p.ink_muted),
                     ),
             );
@@ -456,7 +477,7 @@ fn limit_streak_cards(s: &crate::State, p: Palette, lang: Lang) -> El {
                 )
                 .child(
                     text(limit)
-                        .font(common::style(11.5, 600.0))
+                        .font(common::style(12.0, 600.0))
                         .color(p.ink_muted),
                 ),
         );
@@ -560,6 +581,8 @@ fn activity_section(s: &crate::State, p: Palette, lang: Lang) -> El {
                 .h(280.0)
                 .min_h(0.0)
                 .scroll(ScrollSpec { stick_bottom: false })
+                .scroll_edge_fade(18.0)
+                .scroll_margin(18.0)
                 .child(list),
         )
 }
@@ -612,6 +635,58 @@ pub fn page(s: &crate::State, p: Palette, lang: Lang) -> El {
             );
     };
     if ins.week_total == 0 && ins.prev_week_total == 0 {
+        let hero = col()
+            .key("insights-empty-hero")
+            .w_full()
+            .center()
+            .padding(24.0)
+            .gap(10.0)
+            .radius(14.0)
+            .fill(p.surface_soft.alpha(0.45))
+            .border(1.0, p.border)
+            .child(
+                el()
+                    .size(52.0, 52.0)
+                    .radius(26.0)
+                    .fill(p.accent.alpha(0.10))
+                    .border(1.0, p.accent.alpha(0.25))
+                    .center()
+                    .child(
+                        text("✦")
+                            .font(common::style(20.0, 700.0))
+                            .color(p.accent),
+                    ),
+            )
+            .child(
+                text(t(lang, "insights.empty"))
+                    .key("insights-empty-text")
+                    .font(common::style(14.0, 600.0))
+                    .color(p.ink_muted)
+                    .wrap(),
+            )
+            .child(
+                row()
+                    .key("insights-empty-actions")
+                    .gap(8.0)
+                    .center_y()
+                    .child(
+                        common::primary_button(
+                            "insights-add-goal",
+                            &t(lang, "settings.goals.add"),
+                            p,
+                        )
+                        .on_press(open_goals_tab),
+                    )
+                    .child(
+                        common::text_button(
+                            "insights-open-settings",
+                            &t(lang, "settings.title"),
+                            p,
+                            false,
+                        )
+                        .on_press(open_settings_tab),
+                    ),
+            );
         return common::panel(p)
             .key("insights-page")
             .grow(1.0)
@@ -620,17 +695,16 @@ pub fn page(s: &crate::State, p: Palette, lang: Lang) -> El {
             .gap(16.0)
             .child(
                 col()
+                    .key("insights-empty-scroll")
                     .w_full()
                     .grow(1.0)
                     .min_h(0.0)
                     .scroll(ScrollSpec { stick_bottom: false })
+                    .scroll_edge_fade(18.0)
+                    .scroll_margin(18.0)
                     .gap(14.0)
                     .padding(4.0)
-                    .child(
-                        text(t(lang, "insights.empty"))
-                            .font(common::style(14.0, 600.0))
-                            .color(p.ink_muted),
-                    )
+                    .child(hero)
                     .child(goal_cards(s, p, lang))
                     .child(limit_streak_cards(s, p, lang))
                     .child(review_note_card(s, p, lang)),
@@ -957,10 +1031,13 @@ pub fn page(s: &crate::State, p: Palette, lang: Lang) -> El {
         .gap(16.0)
         .child(
             col()
+                .key("insights-page-scroll")
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
                 .scroll(ScrollSpec { stick_bottom: false })
+                .scroll_edge_fade(18.0)
+                .scroll_margin(18.0)
                 .gap(14.0)
                 .padding(4.0)
                 .child(hero)

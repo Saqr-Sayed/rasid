@@ -16,6 +16,28 @@ use crate::{Period, State, View};
 
 const CHART_H: f32 = 176.0;
 
+fn week_date_label(lang: Lang, raw: &str) -> String {
+    if lang != Lang::En {
+        return raw.to_string();
+    }
+    let Some((day, month)) = raw.split_once('/') else {
+        return raw.to_string();
+    };
+    let Ok(month) = month.parse::<usize>() else {
+        return raw.to_string();
+    };
+    let Ok(day) = day.parse::<u32>() else {
+        return raw.to_string();
+    };
+    const MONTHS_EN: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    match MONTHS_EN.get(month.saturating_sub(1)) {
+        Some(name) => format!("{name} {day}"),
+        None => raw.to_string(),
+    }
+}
+
 fn week_title(s: &State, lang: Lang) -> String {
     if s.week_offset == 0 {
         return t(lang, "overview.thisWeek");
@@ -240,6 +262,8 @@ pub fn page(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
         .min_w(0.0)
         .min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: false })
+        .scroll_edge_fade(18.0)
+        .scroll_margin(18.0)
         .gap(16.0)
         .child(top_card)
         .child(breakdown);
@@ -375,7 +399,7 @@ fn gauge_card(
                         )
                         .child(
                             text(delta_text)
-                                .font(common::style(11.5, 700.0))
+                                .font(common::style(12.0, 700.0))
                                 .color(delta_color),
                         ),
                 ),
@@ -562,7 +586,7 @@ fn chart(
                 t(lang, &format!("weekdays.full.{}", idx % 7)),
                 c.sub.clone(),
             ),
-            Period::Week => (c.label.clone(), c.sub.clone()),
+            Period::Week => (week_date_label(lang, &c.label), week_date_label(lang, &c.sub)),
             Period::Month => (t(lang, &format!("months.{}", idx % 12)), String::new()),
         };
         let bar_h = (((c.total_secs.max(0) as f32) / (max_hours as f32 * 3600.0)) * CHART_H)
@@ -623,13 +647,13 @@ fn chart(
             )
             .child(
                 text(label)
-                    .font(common::style(11.5, if c.is_today { 800.0 } else { 600.0 }))
+                    .font(common::style(12.0, if c.is_today { 800.0 } else { 600.0 }))
                     .color(label_color),
             );
         if !sub.is_empty() {
             column = column.child(
                 text(sub)
-                    .font(common::style(10.5, if c.is_today { 800.0 } else { 500.0 }))
+                    .font(common::style(12.0, if c.is_today { 800.0 } else { 500.0 }))
                     .color(label_color),
             );
         }
@@ -645,7 +669,7 @@ fn chart(
     for &h in ticks.iter().rev() {
         axis = axis.child(
             text(h.to_string())
-                .font(common::style(11.5, 500.0))
+                .font(common::style(12.0, 500.0))
                 .color(p.ink_muted),
         );
     }
@@ -740,6 +764,8 @@ fn timeline_preview(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
                 .grow(1.0)
                 .min_h(0.0)
                 .scroll(ScrollSpec { stick_bottom: false })
+                .scroll_edge_fade(18.0)
+                .scroll_margin(18.0)
                 .child(body),
         )
 }
@@ -786,9 +812,10 @@ fn preview_row(
         .focusable(true)
         .press_on_return()
         .cursor(Cursor::Pointer)
-        .on_press(move |s: &mut State| {
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
             s.expanded_id = Some(id);
             s.switch_view(View::Timeline);
+            tx.scroll_into_view_in("tl-scroll", format!("log-{id}"));
         });
     let mut line = row()
         .w_full()
@@ -857,4 +884,19 @@ fn preview_row(
         );
     }
     entry
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::week_date_label;
+    use crate::i18n::Lang;
+
+    #[test]
+    fn english_week_labels_use_unambiguous_month_names() {
+        assert_eq!(week_date_label(Lang::En, "07/11"), "Nov 7");
+        assert_eq!(week_date_label(Lang::En, "7/1"), "Jan 7");
+        assert_eq!(week_date_label(Lang::En, "not-a-date"), "not-a-date");
+        assert_eq!(week_date_label(Lang::Ar, "07/11"), "07/11");
+    }
 }

@@ -20,7 +20,7 @@ fn badge(label: String, color: Color) -> El {
         .shrink()
         .child(
             text(label)
-                .font(common::style(11.5, 700.0))
+                .font(common::style(12.0, 700.0))
                 .color(color),
         )
 }
@@ -322,6 +322,14 @@ pub fn page(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
         .w_full()
         .gap(3.0)
         .growth(GrowthSpec::default());
+    let selected_search = s.expanded_id.and_then(|id| {
+        s.snapshot
+            .search_results
+            .iter()
+            .any(|r| r.id == id)
+            .then(|| format!("search-{id}"))
+    });
+    let selected_log = s.expanded_id.map(|id| format!("log-{id}"));
     if searching {
         if s.snapshot.search_results.is_empty() {
             list = list.child(empty_row(
@@ -340,7 +348,9 @@ pub fn page(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
                         row_el(r, s.expanded_id == Some(r.id), p, lang, s.snapshot.now, &color_fn)
                     },
                 )
-                .virtual_rows_version(rows_version("search", &s.snapshot.search_results));
+                .virtual_rows_version(rows_version("search", &s.snapshot.search_results))
+                .reveal_selected(true)
+                .virtual_selected_row(selected_search.as_deref());
         }
     } else if s.snapshot.logs.is_empty() {
         list = list.child(empty_row(t(lang, "timeline.empty.events"), p));
@@ -356,7 +366,9 @@ pub fn page(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
                     row_el(r, s.expanded_id == Some(r.id), p, lang, s.snapshot.now, &color_fn)
                 },
             )
-            .virtual_rows_version(rows_version("log", &s.snapshot.logs));
+            .virtual_rows_version(rows_version("log", &s.snapshot.logs))
+            .reveal_selected(true)
+            .virtual_selected_row(selected_log.as_deref());
     }
 
     card = card.child(
@@ -366,6 +378,8 @@ pub fn page(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
             .grow(1.0)
             .min_h(0.0)
             .scroll(ScrollSpec { stick_bottom: false })
+            .scroll_edge_fade(18.0)
+            .scroll_margin(18.0)
             .child(list),
     );
     card
