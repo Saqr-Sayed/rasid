@@ -2278,6 +2278,8 @@ mod tests {
             download_url:
                 "https://github.com/Saqr-Sayed/rasid/releases/download/v3/rasid-v3-linux-x86_64.tar.gz"
                     .into(),
+            checksum_url:
+                "https://github.com/Saqr-Sayed/rasid/releases/download/v3/SHA256SUMS".into(),
             kind: crate::updater::PackageKind::LinuxTar,
         }
     }

@@ -69,8 +69,8 @@ Flatpak builds are updated by Flatpak rather than the in-app updater: **Check
 now** still reports a newer release, but installation goes through
 `flatpak update --user com.saqr.rasid` (or your software center). Like the
 other Linux/Windows/macOS downloads, release assets are fetched over HTTPS from
-GitHub without cryptographic signature or checksum verification (see the
-shortcut note in `rasid-rune/src/updater.rs`).
+GitHub and verified against the release's `SHA256SUMS` asset before installation;
+releases are still unsigned (see `rasid-rune/src/updater.rs`).
 
 ### Build AppImage and Flatpak locally
 

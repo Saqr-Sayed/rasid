@@ -1,8 +1,11 @@
 //! In-app update discovery, validation, and installation.
-//! shortcut: updates are checked against GitHub's latest stable release and rely on HTTPS without signature verification; upgrade to signed manifests if releases become sensitive.
+//! Updates are checked against GitHub's latest stable release and verified
+//! against the published SHA256SUMS asset. Downloads remain unsigned; upgrade
+//! to signed manifests if releases become sensitive.
 
 use serde_json::Value;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -31,7 +34,184 @@ pub struct UpdateInfo {
     pub version: String,
     pub asset_name: String,
     pub download_url: String,
+    pub checksum_url: String,
     pub kind: PackageKind,
+}
+
+
+const SHA256SUMS_ASSET: &str = "SHA256SUMS";
+
+struct Sha256 {
+    state: [u32; 8],
+    buf: [u8; 64],
+    buf_len: usize,
+    total_len: u64,
+}
+
+impl Sha256 {
+    fn new() -> Self {
+        Self {
+            state: [
+                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+                0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+            ],
+            buf: [0; 64],
+            buf_len: 0,
+            total_len: 0,
+        }
+    }
+
+    fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
+        const K: [u32; 64] = [
+            0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+            0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+            0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+            0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+            0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+            0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+            0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+            0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+        ];
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            let j = i * 4;
+            w[i] = u32::from_be_bytes([block[j], block[j + 1], block[j + 2], block[j + 3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let mut a = state[0]; let mut b = state[1]; let mut c = state[2]; let mut d = state[3];
+        let mut e = state[4]; let mut f = state[5]; let mut g = state[6]; let mut h = state[7];
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ (!e & g);
+            let t1 = h.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            h = g; g = f; f = e; e = d.wrapping_add(t1);
+            d = c; c = b; b = a; a = t1.wrapping_add(t2);
+        }
+        state[0] = state[0].wrapping_add(a); state[1] = state[1].wrapping_add(b);
+        state[2] = state[2].wrapping_add(c); state[3] = state[3].wrapping_add(d);
+        state[4] = state[4].wrapping_add(e); state[5] = state[5].wrapping_add(f);
+        state[6] = state[6].wrapping_add(g); state[7] = state[7].wrapping_add(h);
+    }
+
+    fn update(&mut self, mut data: &[u8]) {
+        self.total_len += data.len() as u64;
+        if self.buf_len > 0 {
+            let take = (64 - self.buf_len).min(data.len());
+            self.buf[self.buf_len..self.buf_len + take].copy_from_slice(&data[..take]);
+            self.buf_len += take;
+            data = &data[take..];
+            if self.buf_len == 64 {
+                let block = self.buf;
+                Self::compress(&mut self.state, &block);
+                self.buf_len = 0;
+            }
+        }
+        while data.len() >= 64 {
+            let mut block = [0u8; 64];
+            block.copy_from_slice(&data[..64]);
+            Self::compress(&mut self.state, &block);
+            data = &data[64..];
+        }
+        if !data.is_empty() {
+            self.buf[..data.len()].copy_from_slice(data);
+            self.buf_len = data.len();
+        }
+    }
+
+    fn finish(mut self) -> [u8; 32] {
+        let bit_len = self.total_len.wrapping_mul(8);
+        let mut tail = [0u8; 128];
+        tail[..self.buf_len].copy_from_slice(&self.buf[..self.buf_len]);
+        tail[self.buf_len] = 0x80;
+        let pad_len = if self.buf_len < 56 { 64 } else { 128 };
+        tail[pad_len - 8..pad_len].copy_from_slice(&bit_len.to_be_bytes());
+        for chunk in tail[..pad_len].chunks_exact(64) {
+            let mut block = [0u8; 64];
+            block.copy_from_slice(chunk);
+            Self::compress(&mut self.state, &block);
+        }
+        let mut out = [0u8; 32];
+        for (i, word) in self.state.iter().enumerate() {
+            out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+        }
+        out
+    }
+}
+
+fn hex_bytes(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn sha256_hex(data: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(data);
+    hex_bytes(&hasher.finish())
+}
+
+fn sha256_file(path: &Path) -> Result<String, String> {
+    let mut file = fs::File::open(path)
+        .map_err(|e| format!("failed to open {} for checksum: {e}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let read = file
+            .read(&mut buf)
+            .map_err(|e| format!("failed to read {} for checksum: {e}", path.display()))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buf[..read]);
+    }
+    Ok(hex_bytes(&hasher.finish()))
+}
+
+fn parse_sha256sums(manifest: &str, asset_name: &str) -> Result<String, String> {
+    let mut expected: Option<String> = None;
+    for line in manifest.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.splitn(2, char::is_whitespace);
+        let hash = parts.next().unwrap_or("");
+        let rest = parts.next().unwrap_or("").trim_start();
+        let name = rest
+            .strip_prefix('*')
+            .unwrap_or(rest)
+            .rsplit('/')
+            .next()
+            .unwrap_or(rest);
+        if name != asset_name {
+            continue;
+        }
+        if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(format!("invalid SHA256SUMS entry for {asset_name}"));
+        }
+        if expected.is_some() {
+            return Err(format!("duplicate SHA256SUMS entry for {asset_name}"));
+        }
+        expected = Some(hash.to_ascii_lowercase());
+    }
+    expected.ok_or_else(|| format!("SHA256SUMS is missing an entry for {asset_name}"))
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn verify_asset_checksum(path: &Path, manifest: &str, asset_name: &str) -> Result<(), String> {
+    let expected = parse_sha256sums(manifest, asset_name)?;
+    let actual = sha256_file(path)?;
+    if actual.eq_ignore_ascii_case(&expected) {
+        Ok(())
+    } else {
+        Err(format!("SHA-256 mismatch for {asset_name}: expected {expected}, got {actual}"))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,10 +285,25 @@ pub fn release_info_from_json(
     if url != expected_url {
         return Err(format!("untrusted release asset URL: {url}"));
     }
+    let Some(checksum_asset) = assets
+        .iter()
+        .find(|asset| asset.get("name").and_then(Value::as_str) == Some(SHA256SUMS_ASSET))
+    else {
+        return Err(format!("release {tag} is missing {SHA256SUMS_ASSET}"));
+    };
+    let Some(checksum_url) = checksum_asset.get("browser_download_url").and_then(Value::as_str)
+    else {
+        return Err(format!("release {SHA256SUMS_ASSET} missing browser_download_url"));
+    };
+    let expected_checksum_url = format!("{RELEASE_DOWNLOAD_PREFIX}{tag}/{SHA256SUMS_ASSET}");
+    if checksum_url != expected_checksum_url {
+        return Err(format!("untrusted release checksum URL: {checksum_url}"));
+    }
     Ok(Some(UpdateInfo {
         version: tag.to_string(),
         asset_name,
         download_url: url.to_string(),
+        checksum_url: checksum_url.to_string(),
         kind,
     }))
 }
@@ -193,6 +388,13 @@ pub fn validate_update_info(info: &UpdateInfo) -> Result<(), String> {
     );
     if info.download_url != expected_url {
         return Err(format!("untrusted update URL: {}", info.download_url));
+    }
+    let expected_checksum_url = format!(
+        "{RELEASE_DOWNLOAD_PREFIX}{}/{SHA256SUMS_ASSET}",
+        info.version
+    );
+    if info.checksum_url != expected_checksum_url {
+        return Err(format!("untrusted checksum URL: {}", info.checksum_url));
     }
     Ok(())
 }
@@ -521,7 +723,27 @@ pub(super) fn download_asset(info: &UpdateInfo, dir: &Path) -> Result<PathBuf, S
     let meta = fs::metadata(&target)
         .map_err(|e| format!("failed to read downloaded update {}: {e}", target.display()))?;
     if !meta.is_file() || meta.len() == 0 {
+        let _ = fs::remove_file(&target);
         return Err(format!("downloaded update is empty: {}", target.display()));
+    }
+    let manifest = run_checked(
+        "curl",
+        &[
+            "-fsSL".into(),
+            "--retry".into(),
+            "2".into(),
+            "--connect-timeout".into(),
+            "15".into(),
+            "--max-time".into(),
+            "30".into(),
+            "-H".into(),
+            "User-Agent: rasid-updater".into(),
+            info.checksum_url.clone(),
+        ],
+    )?;
+    if let Err(err) = verify_asset_checksum(&target, &manifest, &info.asset_name) {
+        let _ = fs::remove_file(&target);
+        return Err(err);
     }
     Ok(target)
 }
@@ -620,10 +842,16 @@ mod tests {
     fn release_json(tag: &str, asset: &str, url: &str) -> String {
         serde_json::json!({
             "tag_name": tag,
-            "assets": [{
-                "name": asset,
-                "browser_download_url": url,
-            }],
+            "assets": [
+                {
+                    "name": asset,
+                    "browser_download_url": url,
+                },
+                {
+                    "name": "SHA256SUMS",
+                    "browser_download_url": format!("{RELEASE_DOWNLOAD_PREFIX}{tag}/SHA256SUMS"),
+                },
+            ],
         })
         .to_string()
     }
@@ -684,6 +912,7 @@ mod tests {
                 version: "v3".into(),
                 asset_name: asset.into(),
                 download_url: url.into(),
+                checksum_url: format!("{RELEASE_DOWNLOAD_PREFIX}{tag}/SHA256SUMS"),
                 kind: PackageKind::LinuxTar,
             }
         );
@@ -782,6 +1011,9 @@ mod tests {
             download_url: format!(
                 "https://github.com/Saqr-Sayed/rasid/releases/download/{version}/{asset}"
             ),
+            checksum_url: format!(
+                "https://github.com/Saqr-Sayed/rasid/releases/download/{version}/SHA256SUMS"
+            ),
             kind: PackageKind::LinuxTar,
         }
     }
@@ -811,6 +1043,12 @@ mod tests {
 
         let wrong_tag = tar_info("v3/../evil");
         assert!(validate_update_info(&wrong_tag).is_err());
+
+        let wrong_checksum = UpdateInfo {
+            checksum_url: tar_info("v3").checksum_url.replace("https://", "http://"),
+            ..tar_info("v3")
+        };
+        assert!(validate_update_info(&wrong_checksum).is_err());
     }
 
     #[test]
@@ -970,5 +1208,61 @@ mod tests {
         let missing = dir.join("missing").join("rasid-rune.exe");
         assert!(ensure_parent_writable(&missing).is_err());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sha256_matches_known_vectors() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn checksum_manifest_parsing_and_verification() {
+        let root = temp_dir("checksum");
+        let file = root.join("asset.bin");
+        fs::write(&file, "abc").unwrap();
+        let hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert_eq!(parse_sha256sums(&format!("{hash}  asset.bin\n"), "asset.bin").unwrap(), hash);
+        assert_eq!(parse_sha256sums(&format!("{hash} *asset.bin\n"), "asset.bin").unwrap(), hash);
+        assert_eq!(parse_sha256sums(&format!("{hash}  dir/asset.bin\n"), "asset.bin").unwrap(), hash);
+        assert_eq!(
+            parse_sha256sums(&format!("{}  other.bin\n{hash}  asset.bin\n", "0".repeat(64)), "asset.bin").unwrap(),
+            hash
+        );
+        assert!(parse_sha256sums(&format!("{hash}  asset.bin\n{hash}  asset.bin\n"), "asset.bin").is_err());
+        assert!(parse_sha256sums("not-a-hash  asset.bin\n", "asset.bin").is_err());
+        assert!(parse_sha256sums(&format!("{hash}  other.bin\n"), "asset.bin").is_err());
+        verify_asset_checksum(&file, &format!("{hash}  asset.bin\n"), "asset.bin").unwrap();
+        assert!(verify_asset_checksum(&file, &format!("{}  asset.bin\n", "0".repeat(64)), "asset.bin").is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn release_selection_requires_checksum_asset() {
+        let tag = "v3";
+        let asset = "rasid-v3-linux-x86_64.tar.gz";
+        let url = format!("{RELEASE_DOWNLOAD_PREFIX}{tag}/{asset}");
+        let missing = serde_json::json!({
+            "tag_name": tag,
+            "assets": [{"name": asset, "browser_download_url": url}],
+        })
+        .to_string();
+        assert!(release_info_from_json(&missing, "2.0.0", PackageKind::LinuxTar, "x86_64").is_err());
+
+        let wrong_url = serde_json::json!({
+            "tag_name": tag,
+            "assets": [
+                {"name": asset, "browser_download_url": url},
+                {"name": "SHA256SUMS", "browser_download_url": "https://example.com/SHA256SUMS"},
+            ],
+        })
+        .to_string();
+        assert!(release_info_from_json(&wrong_url, "2.0.0", PackageKind::LinuxTar, "x86_64").is_err());
     }
 }

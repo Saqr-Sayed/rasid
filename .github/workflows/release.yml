@@ -221,6 +221,7 @@ jobs:
           else
             NOTE_ARGS=(--notes "Rasid ${TAG} release")
           fi
+          (cd dist && find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' | sort | xargs sha256sum > SHA256SUMS)
           ls -lh dist
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             for asset in \
