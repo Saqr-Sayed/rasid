@@ -170,34 +170,40 @@ fn normalize_digits(s: &str) -> String {
 // ponytail: compiled once — parse_episode runs per row via clean_title in get_content.
 static EPISODE_RES: std::sync::LazyLock<[regex::Regex; 4]> = std::sync::LazyLock::new(|| [
     regex::Regex::new(r"(?i)^(.+?)[\s.\-–—]*s(\d{1,2})e(\d{1,3})$").unwrap(),
-    regex::Regex::new(r"(?i)^(.+?)[\s.\-–—]*ep(?:\.|isode)?\s*(\d{1,3})$").unwrap(),
-    regex::Regex::new(r"^(?:(.+?)[\s.\-–—]*)?(\d{1,2})x(\d{1,3})$").unwrap(),
+    regex::Regex::new(r"(?i)^(?:ep(?:\.|isode)?\s*(\d{1,3})|(.+?)[\s.\-–—]+ep(?:\.|isode)?\s*(\d{1,3}))$").unwrap(),
+    regex::Regex::new(r"(?i)^(?:(.+?)[\s.\-–—]*)?(\d{1,2})x(\d{1,3})$").unwrap(),
     regex::Regex::new(r"^(?:(.+?)[\s.\-–—]*)?(الحلقة|الدرس|الجزء)\s*(\d+)$").unwrap(),
 ]);
 fn parse_episode(raw: &str) -> (String, String, bool) {
     let t = normalize_digits(raw.trim());
-    // أولوية: SxxEyy ثم EPn/Episode ثم نمط قديم 3x05 ثم كلمة عربية (قد تكون الكلمة نفسها اسم المسلسل)
+    let trim_series = |s: &str| s.trim().trim_end_matches([' ', '-', '–', '—']).trim().to_string();
     for (i, re) in EPISODE_RES.iter().enumerate() {
-        if let Some(c) = re.captures(&t) {
-            let series = c.get(1).map(|m| m.as_str().trim().trim_end_matches('-').trim()).unwrap_or("")
-                .to_string();
-            if i == 3 {
-                // النمط العربي: الكلمة تعمل اسماً للمسلسل إن لم يسبقها اسم
-                let kw = c.get(2).map(|m| m.as_str()).unwrap_or("");
-                let ep = c.get(3).map(|m| m.as_str()).unwrap_or("");
-                let series = if series.is_empty() { kw.to_string() } else { series };
-                let weak = c.get(1).is_none();   // الكلمة استُخدمت اسماً — سلسلة هشّة
-                return (series, ep.to_string(), weak);
-            }
-            let (a, b) = (c.get(2).map(|m| m.as_str()), c.get(3).map(|m| m.as_str()));
-            let num = |s: &str| s.parse::<u32>().unwrap_or(0);
-            let episode = match (a, b) {
-                (Some(s), Some(e)) => format!("{}x{}", num(s), num(e)),
-                (Some(e), None) => num(e).to_string(),
-                _ => "".to_string(),
-            };
-            return (series, episode, false);
+        let Some(c) = re.captures(&t) else { continue };
+        if i == 3 {
+            let mut series = c.get(1).map(|m| trim_series(m.as_str())).unwrap_or_default();
+            let kw = c.get(2).map(|m| m.as_str()).unwrap_or("");
+            let ep = c.get(3).map(|m| m.as_str()).unwrap_or("");
+            if series.is_empty() { series = kw.to_string(); }
+            return (series, ep.to_string(), c.get(1).is_none());
         }
+        if i == 1 {
+            let (series, ep) = match (c.get(1), c.get(2), c.get(3)) {
+                (Some(e), None, None) => (String::new(), e.as_str()),
+                (None, Some(s), Some(e)) => (trim_series(s.as_str()), e.as_str()),
+                _ => continue,
+            };
+            return (series, ep.parse::<u32>().unwrap_or(0).to_string(), false);
+        }
+        let series = c.get(1).map(|m| trim_series(m.as_str())).unwrap_or_default();
+        let num = |m: Option<regex::Match<'_>>| -> Option<String> {
+            m.map(|m| m.as_str().parse::<u32>().unwrap_or(0).to_string())
+        };
+        let episode = match (num(c.get(2)), num(c.get(3))) {
+            (Some(s), Some(e)) => format!("{s}x{e}"),
+            (Some(e), None) => e,
+            _ => String::new(),
+        };
+        return (series, episode, false);
     }
     (String::new(), String::new(), true)
 }
@@ -716,4 +722,16 @@ mod tests {
         assert_eq!(enrich("com.apple.dt.Xcode", "MyApp — main.swift").category, "productivity");
         assert_eq!(enrich("com.apple.Preview", "Book.pdf").category, "reading");
     }
+    #[test]
+    fn episode_parser_case_and_boundaries() {
+        let (series, ep, _) = parse_episode("Show 3X05");
+        assert_eq!((series.as_str(), ep.as_str()), ("Show", "3x5"));
+        let (_, ep, weak) = parse_episode("Sleep 3");
+        assert!(ep.is_empty() && weak, "Sleep 3 must not parse as episode");
+        let (_, ep, weak) = parse_episode("Step 3");
+        assert!(ep.is_empty() && weak, "Step 3 must not parse as episode");
+        assert_eq!(parse_episode("Show ep 7").1, "7");
+        assert_eq!(parse_episode("Show episode 12").1, "12");
+    }
+
 }

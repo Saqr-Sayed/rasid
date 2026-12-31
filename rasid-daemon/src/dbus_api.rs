@@ -43,64 +43,108 @@ impl ActivityTracker {
     }
 
     async fn backup_database(&self, to_path: &str) -> String {
-        self.db.backup_to(to_path).err().unwrap_or_default()
+        let db = self.db.clone();
+        let to_path = to_path.to_string();
+        tokio::task::spawn_blocking(move || db.backup_to(&to_path).err().unwrap_or_default())
+            .await
+            .unwrap_or_else(|e| format!("backup task failed: {e}"))
     }
 
     async fn export_csv(&self, from: i64, to: i64, path: &str) -> String {
-        self.db.export_csv(from, to, path).err().unwrap_or_default()
+        let db = self.db.clone();
+        let path = path.to_string();
+        tokio::task::spawn_blocking(move || db.export_csv(from, to, &path).err().unwrap_or_default())
+            .await
+            .unwrap_or_else(|e| format!("export task failed: {e}"))
     }
 
     async fn export_json(&self, from: i64, to: i64, path: &str) -> String {
-        self.db.export_json(from, to, path).err().unwrap_or_default()
+        let db = self.db.clone();
+        let path = path.to_string();
+        tokio::task::spawn_blocking(move || db.export_json(from, to, &path).err().unwrap_or_default())
+            .await
+            .unwrap_or_else(|e| format!("export task failed: {e}"))
     }
 
     async fn import_json(&self, path: &str) -> String {
-        self.db.import_json(path).err().unwrap_or_default()
+        let db = self.db.clone();
+        let path = path.to_string();
+        tokio::task::spawn_blocking(move || db.import_json(&path).err().unwrap_or_default())
+            .await
+            .unwrap_or_else(|e| format!("import task failed: {e}"))
     }
 
     async fn restore_database(&self, from_path: &str, confirmed: bool) -> String {
-        self.db.restore_from(from_path, confirmed).err().unwrap_or_default()
+        let db = self.db.clone();
+        let from_path = from_path.to_string();
+        tokio::task::spawn_blocking(move || db.restore_from(&from_path, confirmed).err().unwrap_or_default())
+            .await
+            .unwrap_or_else(|e| format!("restore task failed: {e}"))
     }
 
     async fn prune_logs(&self, now: i64) -> u32 {
-        self.db.prune_logs(now) as u32
+        let db = self.db.clone();
+        tokio::task::spawn_blocking(move || db.prune_logs(now) as u32).await.unwrap_or(0)
     }
 
     async fn get_status(&self) -> (bool, i64, String, String) {
-        let (since, app, title) = self.db.get_status();
-        (since > 0, since, app, title)
+        let db = self.db.clone();
+        tokio::task::spawn_blocking(move || {
+            let (since, app, title) = db.get_status();
+            (since > 0, since, app, title)
+        })
+        .await
+        .unwrap_or_else(|_| (false, 0, String::new(), String::new()))
     }
 
     async fn get_activity_revision(&self) -> i64 {
-        self.db.activity_revision()
+        let db = self.db.clone();
+        tokio::task::spawn_blocking(move || db.activity_revision()).await.unwrap_or(0)
     }
 
     async fn get_summary_logs(&self, from: i64, to: i64) -> Vec<(String, String, String, String, i64, i64)> {
-        self.db
-            .get_summary_logs(from, to)
-            .into_iter()
-            .map(|l| (l.event_type, l.app_name, l.category, l.site, l.start_time, l.duration.unwrap_or(-1)))
-            .collect()
+        let db = self.db.clone();
+        tokio::task::spawn_blocking(move || {
+            db.get_summary_logs(from, to)
+                .into_iter()
+                .map(|l| (l.event_type, l.app_name, l.category, l.site, l.start_time, l.duration.unwrap_or(-1)))
+                .collect()
+        })
+        .await
+        .unwrap_or_default()
     }
 
     async fn get_timeline(&self, from: i64, to: i64) -> Vec<Row> {
-        self.db.get_timeline(from, to).iter().map(to_row).collect()
+        let db = self.db.clone();
+        tokio::task::spawn_blocking(move || db.get_timeline(from, to).iter().map(to_row).collect())
+            .await
+            .unwrap_or_default()
     }
 
     async fn search(&self, query: &str) -> Vec<Row> {
-        self.db.search(query).iter().map(to_row).collect()
+        let db = self.db.clone();
+        let query = query.to_string();
+        tokio::task::spawn_blocking(move || db.search(&query).iter().map(to_row).collect())
+            .await
+            .unwrap_or_default()
     }
 
     async fn get_report(&self, from: i64, to: i64, group_by: &str) -> Vec<(String, i64)> {
-        self.db.get_report(from, to, group_by)
+        let db = self.db.clone();
+        let group_by = group_by.to_string();
+        tokio::task::spawn_blocking(move || db.get_report(from, to, &group_by))
+            .await
+            .unwrap_or_default()
     }
 
     async fn get_series(&self, from: i64, to: i64) -> Vec<(String, String, i64)> {
-        self.db.get_series(from, to)
+        let db = self.db.clone();
+        tokio::task::spawn_blocking(move || db.get_series(from, to)).await.unwrap_or_default()
     }
 
     async fn get_content(&self, from: i64, to: i64) -> Vec<(String, String, String, i64)> {
-        self.db.get_content(from, to)
+        let db = self.db.clone();
+        tokio::task::spawn_blocking(move || db.get_content(from, to)).await.unwrap_or_default()
     }
 
     async fn get_limits(&self) -> Vec<(String, String, i64)> {
@@ -132,7 +176,8 @@ impl ActivityTracker {
     }
 
     async fn get_category_rules(&self) -> Vec<(i64, String, String, String, i64, i64)> {
-        self.db.get_category_rules()
+        let db = self.db.clone();
+        tokio::task::spawn_blocking(move || db.get_category_rules()).await.unwrap_or_default()
     }
 
     async fn set_category_rule(
@@ -176,11 +221,13 @@ impl ActivityTracker {
     }
 
     async fn get_known_apps(&self) -> Vec<(String, String)> {
-        self.db.get_known_apps()
+        let db = self.db.clone();
+        tokio::task::spawn_blocking(move || db.get_known_apps()).await.unwrap_or_default()
     }
 
     async fn get_known_sites(&self) -> Vec<(String, String)> {
-        self.db.get_known_sites()
+        let db = self.db.clone();
+        tokio::task::spawn_blocking(move || db.get_known_sites()).await.unwrap_or_default()
     }
 
     async fn get_site_overrides(&self) -> Vec<(String, String)> {
