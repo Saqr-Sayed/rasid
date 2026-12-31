@@ -2,8 +2,6 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::thread;
-use std::time::Duration;
 
 use super::{
     download_asset, replace_file_with_backup, run_checked, swap_staged_files, update_work_dir,
@@ -77,45 +75,7 @@ pub(super) fn install_appimage(info: &UpdateInfo) -> Result<InstallOutcome, Stri
 
 pub(super) fn install_flatpak(info: &UpdateInfo) -> Result<InstallOutcome, String> {
     validate_update_info(info)?;
-    let work = update_work_dir(info)?;
-    let bundle = download_asset(info, &work)?;
-    let bundle = bundle
-        .to_str()
-        .ok_or("update bundle path is not valid UTF-8")?;
-    run_checked(
-        "flatpak-spawn",
-        &[
-            "--host".into(),
-            "flatpak".into(),
-            "install".into(),
-            "--user".into(),
-            "--reinstall".into(),
-            "--noninteractive".into(),
-            "-y".into(),
-            bundle.into(),
-        ],
-    )?;
-    const RESTART_SCRIPT: &str = "pkill -f '^/app/bin/rasid-daemon' >/dev/null 2>&1 || pkill -x rasid-daemon >/dev/null 2>&1 || true\n\
-if flatpak ps --columns=application >/dev/null 2>&1; then\n\
-  i=0\n\
-  while flatpak ps --columns=application 2>/dev/null | grep -qx 'com.saqr.rasid'; do\n\
-    i=$((i+1))\n\
-    [ \"$i\" -ge 40 ] && break\n\
-    sleep 0.25\n\
-  done\n\
-  sleep 0.25\n\
-else\n\
-  sleep 2\n\
-fi\n\
-exec flatpak run com.saqr.rasid\n";
-    Command::new("flatpak-spawn")
-        .args(["--host", "sh", "-c", RESTART_SCRIPT])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("failed to schedule Flatpak restart: {e}"))?;
-    Ok(InstallOutcome::Quit)
+    Err("Flatpak updates are managed by your software center".into())
 }
 
 fn extract_tar(archive: &Path, destination: &Path) -> Result<(), String> {

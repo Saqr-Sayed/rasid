@@ -261,6 +261,7 @@ pub fn compute_overview(
         .collect();
     let avg_day_now = same_dow_sum(&mini, selected_date, now_sec) / divisor;
     let avg_week = avg_total / divisor;
+    // Annual total divided by 12 calendar months, even for a partial year.
     let avg_month = year_total / 12;
 
     let is_current_week = days.first() == super::dates::days_of_week(0).first();

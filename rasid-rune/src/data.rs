@@ -1475,7 +1475,7 @@ pub fn demo_snapshot(lang_en: bool, view: View, period: Period, group: GroupBy) 
         }
     };
 
-    let overview = ComputedOverview {
+    let mut overview = ComputedOverview {
         range_label: String::new(),
         card1_label: String::new(),
         card1_total: 105 * 60,
@@ -1586,6 +1586,7 @@ pub fn demo_snapshot(lang_en: bool, view: View, period: Period, group: GroupBy) 
         *ribbon_map.entry(cat).or_default() += l.duration.unwrap_or(0);
     }
     let mut ribbon: Vec<(String, i64)> = ribbon_map.into_iter().collect();
+    overview.card1_total = ribbon.iter().map(|(_, secs)| *secs).sum();
     ribbon.sort_by(|a, b| b.1.cmp(&a.1));
 
     let mut usage: HashMap<String, i64> = HashMap::new();
@@ -2589,6 +2590,14 @@ mod tests {
         .await;
         assert!(cache.settings_stale && !cache.year_loaded);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn demo_snapshot_ring_total_matches_card_total() {
+        let snap = demo_snapshot(false, View::Overview, Period::Day, GroupBy::Category);
+        let ov = snap.overview.as_ref().expect("demo overview");
+        let ribbon_total: i64 = snap.ribbon.iter().map(|(_, secs)| *secs).sum();
+        assert_eq!(ov.card1_total, ribbon_total);
     }
 
 }

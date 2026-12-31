@@ -1,12 +1,19 @@
-//! Shared desktop tray setup (Windows, macOS, Linux). Rune uses native tray
-//! APIs on Windows/macOS and StatusNotifierItem over D-Bus on Linux, so there
-//! is no external appindicator dependency.
+use std::sync::Arc;
+use std::time::Duration;
 
 use rune::{AppHandle, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec};
 
 use crate::{State, APP_ID};
 
-pub fn spawn_tray(handle: AppHandle<State>) -> Option<Tray> {
+fn tray_menu(lang: crate::i18n::Lang) -> Vec<TrayItem> {
+    vec![
+        TrayItem::action("open", crate::i18n::t(lang, "tray.open")),
+        TrayItem::Separator,
+        TrayItem::action("quit", crate::i18n::t(lang, "tray.quit")),
+    ]
+}
+
+pub fn spawn_tray(handle: AppHandle<State>) -> Option<Arc<Tray>> {
     let setting = crate::data::saved_preferences(&crate::data::local_db_path())
         .0
         .unwrap_or_default();
@@ -20,11 +27,7 @@ pub fn spawn_tray(handle: AppHandle<State>) -> Option<Tray> {
     };
     let spec = TraySpec::new(APP_ID, "راصد", icon)
         .tooltip("راصد")
-        .menu(vec![
-            TrayItem::action("open", crate::i18n::t(lang, "tray.open")),
-            TrayItem::Separator,
-            TrayItem::action("quit", crate::i18n::t(lang, "tray.quit")),
-        ]);
+        .menu(tray_menu(lang));
     match Tray::new(spec, move |event| match event {
         TrayEvent::Activate { token } => match token {
             Some(token) => handle.activate(token),
@@ -37,7 +40,26 @@ pub fn spawn_tray(handle: AppHandle<State>) -> Option<Tray> {
         },
         _ => {}
     }) {
-        Ok(tray) => Some(tray),
+        Ok(tray) => {
+            let tray = Arc::new(tray);
+            let weak = Arc::downgrade(&tray);
+            std::thread::spawn(move || {
+                let mut last = lang;
+                loop {
+                    std::thread::sleep(Duration::from_secs(5));
+                    let Some(tray) = weak.upgrade() else { break };
+                    let setting = crate::data::saved_preferences(&crate::data::local_db_path())
+                        .0
+                        .unwrap_or_default();
+                    let next = crate::i18n::resolve_lang(&setting);
+                    if next != last {
+                        last = next;
+                        tray.set_menu(tray_menu(last));
+                    }
+                }
+            });
+            Some(tray)
+        }
         Err(err) => {
             eprintln!("rasid: tray failed: {err}");
             None
