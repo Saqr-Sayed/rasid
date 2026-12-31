@@ -53,7 +53,7 @@ pub fn palette(dark: bool) -> Palette {
             track: Color::srgb(0xeee0da),
             ink: Color::srgb(0x1f1a24),
             ink_muted: Color::srgb(0x6f6472),
-            accent: Color::srgb(0xc42b50),
+            accent: Color::srgb(0xa51f41),
             accent_ink: Color::srgb(0xffffff),
             accent_2: Color::srgb(0x9a5a1f),
             positive: Color::srgb(0x197058),
@@ -82,7 +82,7 @@ pub fn high_contrast() -> Palette {
         surface: Color::srgb(0x0a0a0a),
         surface_soft: Color::srgb(0x141414),
         border: Color::srgb(0x7c7c90),
-        track: Color::srgb(0x3a3a4a),
+        track: Color::srgb(0x6a6a7a),
         ink: Color::srgb(0xffffff),
         ink_muted: Color::srgb(0xc9c9d4),
         accent: Color::srgb(0xff94b3),
@@ -184,6 +184,16 @@ mod tests {
         (hi + 0.05) / (lo + 0.05)
     }
 
+    fn composite_over(fg: Color, bg: Color) -> Color {
+        let a = fg.a.clamp(0.0, 1.0);
+        Color {
+            r: fg.r * a + bg.r * (1.0 - a),
+            g: fg.g * a + bg.g * (1.0 - a),
+            b: fg.b * a + bg.b * (1.0 - a),
+            a: 1.0,
+        }
+    }
+
     #[test]
     fn high_contrast_palette_meets_wcag_ratios() {
         let p = high_contrast();
@@ -224,6 +234,29 @@ mod tests {
             }
             assert!(contrast(p.accent_ink, p.accent) >= 4.5, "{name} accent_ink on accent");
             assert!(contrast(p.danger, p.danger_soft) >= 4.5, "{name} danger on danger_soft");
+        }
+    }
+
+    #[test]
+    fn tinted_accent_surfaces_keep_text_contrast() {
+        for (name, p) in [("dark", palette(true)), ("light", palette(false)), ("contrast", high_contrast())] {
+            for (label, tint, base) in [
+                ("warning banner", p.accent.alpha(0.10), p.bg),
+                ("active tab", p.accent.alpha(0.08), p.surface),
+                ("settings tab", p.accent.alpha(0.08), p.surface),
+            ] {
+                let bg = composite_over(tint, base);
+                let ratio = contrast(p.accent, bg);
+                assert!(ratio >= 4.5, "{name} {label}: {ratio}");
+            }
+        }
+    }
+
+    #[test]
+    fn high_contrast_track_is_visible() {
+        let p = high_contrast();
+        for bg in [p.bg, p.surface] {
+            assert!(contrast(p.track, bg) >= 3.0, "track on bg: {}", contrast(p.track, bg));
         }
     }
 

@@ -374,9 +374,9 @@ fn schedule_editor(
                 .center()
                 .py(7.0)
                 .radius(999.0)
-                .fill(if active { p.accent.alpha(0.16) } else { p.surface_soft })
+                .fill(if active { p.accent.alpha(0.08) } else { p.surface_soft })
                 .border(1.0, if active { p.accent.alpha(0.5) } else { p.border })
-                .hover_fill(if active { p.accent.alpha(0.22) } else { p.surface_soft.alpha(0.8) })
+                .hover_fill(if active { p.accent.alpha(0.09) } else { p.surface_soft.alpha(0.8) })
                 .on_press(move |s: &mut State| {
                     let Some(rule) = s.limit_rule_for(&kind_c, &target_c).cloned() else {
                         return;
@@ -2531,12 +2531,12 @@ pub fn page(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
                 .py(10.0)
                 .radius(10.0)
                 .fill(if active {
-                    p.accent.alpha(0.14)
+                    p.accent.alpha(0.08)
                 } else {
                     Color::TRANSPARENT
                 })
                 .hover_fill(if active {
-                    p.accent.alpha(0.18)
+                    p.accent.alpha(0.09)
                 } else {
                     p.surface_soft
                 })

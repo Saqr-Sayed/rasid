@@ -236,9 +236,9 @@ fn rail_button(
         .size(42.0, 42.0)
         .center()
         .radius(12.0)
-        .fill(if active { p.accent.alpha(0.14) } else { rune::Color::TRANSPARENT })
+        .fill(if active { p.accent.alpha(0.08) } else { rune::Color::TRANSPARENT })
         .border(1.0, if active { p.accent.alpha(0.32) } else { rune::Color::TRANSPARENT })
-        .hover_fill(if active { p.accent.alpha(0.18) } else { p.surface_soft })
+        .hover_fill(if active { p.accent.alpha(0.09) } else { p.surface_soft })
         .press_fill(p.border)
         .on_press(on_press)
         .child(icon(icon_kind, if active { p.accent } else { p.ink_muted }))
@@ -262,7 +262,7 @@ fn update_button(s: &State, p: Palette, lang: Lang) -> Option<El> {
         .fill(if s.updating {
             p.surface_soft
         } else {
-            p.accent.alpha(0.14)
+            p.accent.alpha(0.08)
         })
         .border(
             1.0,
@@ -280,7 +280,7 @@ fn update_button(s: &State, p: Palette, lang: Lang) -> Option<El> {
             .focusable(true)
             .press_on_return()
             .cursor(Cursor::Pointer)
-            .hover_fill(p.accent.alpha(0.18))
+            .hover_fill(p.accent.alpha(0.09))
             .press_fill(p.border)
             .on_press(|s: &mut State| s.start_update());
     }
@@ -445,9 +445,9 @@ fn focus_chip(s: &State, p: Palette, lang: Lang) -> El {
         .px(13.0)
         .py(8.0)
         .radius(999.0)
-        .fill(if active { p.accent.alpha(0.16) } else { p.surface })
+        .fill(if active { p.accent.alpha(0.08) } else { p.surface })
         .border(1.0, if active { p.accent.alpha(0.55) } else { p.border })
-        .hover_fill(if active { p.accent.alpha(0.22) } else { p.surface_soft })
+        .hover_fill(if active { p.accent.alpha(0.09) } else { p.surface_soft })
         .press_fill(p.surface_soft)
         .on_press(|s: &mut State| s.toggle_focus())
         .child(
