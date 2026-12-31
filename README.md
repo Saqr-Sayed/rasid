@@ -29,6 +29,16 @@ Media titles come from MPRIS-aware players on Linux, SMTC on Windows, and Music/
 - **Your data, your rules.** One-click SQLite backups, CSV/JSON export by date range, non-destructive JSON import (deduplicated), two-step restore from a validated backup with a sidecar copy, and 3/6/12-month or forever retention with manual pruning.
 - **A desktop app, not a web page.** Native [Rune](https://github.com/anomalyco/rune) UI, tray/menu-bar icon, launch at login, custom categories and app/site names, archive and ignore lists, light/dark/system/high-contrast themes, and full keyboard navigation (`Ctrl+1..4`, `Ctrl+,`, `F`, `Esc`). The UI is verified through AT-SPI with Orca on GNOME.
 
+## Screenshots
+
+Demo data, dark theme.
+
+| Insights | Analysis |
+| --- | --- |
+| <img src="docs/assets/screenshot-en-insights.png" alt="Insights" width="100%" /> | <img src="docs/assets/screenshot-en-analysis.png" alt="Analysis" width="100%" /> |
+| **Activity timeline** | **Settings** |
+| <img src="docs/assets/screenshot-en-timeline.png" alt="Activity timeline" width="100%" /> | <img src="docs/assets/screenshot-en-settings.png" alt="Settings" width="100%" /> |
+
 ## How it fits together
 
 | Part | Role |

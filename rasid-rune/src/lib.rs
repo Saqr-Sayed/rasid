@@ -968,6 +968,18 @@ fn scene_settings_lists(s: &mut State) {
 fn scene_english(s: &mut State) {
     seed_scene(s, View::Overview, Period::Week, GroupBy::Category, true, "dark");
 }
+fn scene_insights_en(s: &mut State) {
+    seed_scene(s, View::Insights, Period::Day, GroupBy::Category, true, "dark");
+}
+fn scene_analysis_en(s: &mut State) {
+    seed_scene(s, View::Analysis, Period::Day, GroupBy::Category, true, "dark");
+}
+fn scene_timeline_en(s: &mut State) {
+    seed_scene(s, View::Timeline, Period::Day, GroupBy::Category, true, "dark");
+}
+fn scene_settings_en(s: &mut State) {
+    seed_scene(s, View::Settings, Period::Day, GroupBy::Category, true, "dark");
+}
 fn scene_dark(s: &mut State) {
     seed_scene(s, View::Overview, Period::Day, GroupBy::Category, false, "dark");
 }
@@ -1000,6 +1012,10 @@ pub fn app() -> App<State> {
             ("settings-categories", scene_settings_categories),
             ("settings-lists", scene_settings_lists),
             ("english", scene_english),
+            ("en-insights", scene_insights_en),
+            ("en-analysis", scene_analysis_en),
+            ("en-timeline", scene_timeline_en),
+            ("en-settings", scene_settings_en),
             ("dark", scene_dark),
             ("light", scene_light),
         ],

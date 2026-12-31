@@ -49,6 +49,16 @@ Scheduled daily/weekly summary notifications run from the daemon at 21:00 local
 (daily) or Friday 21:00 (weekly); Settings also has a reset-snoozes control for
 limit alerts.
 
+## Screenshots
+
+Demo data, dark theme.
+
+| Insights | Analysis |
+| --- | --- |
+| <img src="../docs/assets/screenshot-en-insights.png" alt="Insights" width="100%" /> | <img src="../docs/assets/screenshot-en-analysis.png" alt="Analysis" width="100%" /> |
+| **Activity timeline** | **Settings** |
+| <img src="../docs/assets/screenshot-en-timeline.png" alt="Activity timeline" width="100%" /> | <img src="../docs/assets/screenshot-en-settings.png" alt="Settings" width="100%" /> |
+
 ## Build and run
 
 Rune requires Rust 1.99.1 (pinned in the workspace `rust-toolchain.toml`).
