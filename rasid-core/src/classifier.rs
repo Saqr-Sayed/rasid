@@ -12,9 +12,11 @@ const AUDIO_PLAYERS: &[&str] = &["spotify", "rhythmbox", "audacious",
 const AUDIO_EXTS: &[&str] = &[".mp3", ".flac", ".ogg", ".m4a", ".opus", ".wav", ".aac"];
 const AUDIO_SUFFIXES: &[&str] = &[" - spotify", " - lollypop", " - strawberry",
     " - cmus", " - audacious", " - ncspot", " - rhythmbox", " - Music"];
-const BROWSERS: &[&str] = &["firefox", "chrome", "chromium", "brave", "edge", "tor", "mozilla",
+const BROWSERS: &[&str] = &["firefox", "chrome", "chromium", "brave", "edge", "mozilla",
     "safari", "arc", "com.apple.safari", "com.google.chrome", "com.microsoft.edgemac",
-    "company.thebrowser.browser"];
+    "company.thebrowser.browser", "msedge", "microsoftedge", "microsoft-edge",
+    "opera", "vivaldi", "librewolf", "waterfox", "floorp",
+    "tor browser", "tor-browser", "torbrowser"];
 const READERS: &[&str] = &["evince", "okular", "foliate", "xreader", "zathura", "calibre",
     "preview", "com.apple.preview"];
 const DOC_EXTS: &[&str] = &[".pdf", ".epub", ".djvu", ".mobi", ".azw3", ".txt", ".md"];
@@ -200,7 +202,27 @@ fn parse_episode(raw: &str) -> (String, String, bool) {
     (String::new(), String::new(), true)
 }
 
-pub fn is_browser_app(app: &str) -> bool { is_app(app, BROWSERS) }
+fn phrase_tokens(s: &str) -> Vec<String> {
+    s.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn has_phrase(tokens: &[String], phrase: &str) -> bool {
+    let needle = phrase_tokens(phrase);
+    !needle.is_empty()
+        && tokens.windows(needle.len()).any(|w| w == needle.as_slice())
+}
+
+/// متصفح؟ يطابق كلمات كاملة حتى لا يلتقط "tor" داخل TextEditor أو ktorrent.
+pub fn is_browser_app(app: &str) -> bool {
+    let tokens = phrase_tokens(app);
+    BROWSERS.iter()
+        .filter(|b| !b.eq_ignore_ascii_case("mozilla"))
+        .any(|b| has_phrase(&tokens, b))
+}
 
 /// عناوين لا تمثل مواقع — صفحة البداية، التبويب الجديد، أخطاء المتصفح، وأسماء المتصفحات نفسها.
 const JUNK_SITES: &[&str] = &[
@@ -240,9 +262,9 @@ fn parse_browser_title(app: &str, title: &str) -> (String, String) {
         .or_else(|| {
             title.rfind(" — ").and_then(|i| {
                 let rest = &title[i + " — ".len()..];
-                let first = rest.split_whitespace().next().unwrap_or("");
                 let _ = app;
-                if BROWSERS.iter().any(|b| first.to_lowercase().contains(b)) { Some(title[i..].to_string()) } else { None }
+                let tokens = phrase_tokens(rest);
+                if BROWSERS.iter().any(|b| has_phrase(&tokens, b)) { Some(title[i..].to_string()) } else { None }
             })
         })
         .or_else(|| windows_browser_suffix(title))
@@ -652,6 +674,36 @@ mod tests {
 
         let e = enrich("com.apple.Safari", "New Tab - Safari");
         assert_eq!(e.site, "");
+    }
+
+    #[test]
+    fn browser_detection_uses_whole_name_tokens() {
+        assert!(!is_browser_app("org.gnome.TextEditor.desktop"));
+        assert!(!is_browser_app("org.kde.ktorrent"));
+        let editor = enrich("org.gnome.TextEditor.desktop", "Untitled Document 1");
+        assert_eq!(editor.site, "");
+        assert_eq!(editor.category, "productivity");
+        let torrent = enrich("org.kde.ktorrent", "Ubuntu 24.04");
+        assert_eq!(torrent.site, "");
+        assert_ne!(torrent.category, "browsing");
+    }
+
+    #[test]
+    fn browser_aliases_remain_supported() {
+        for app in [
+            "org.mozilla.firefox.desktop",
+            "msedge.exe",
+            "microsoft-edge.desktop",
+            "org.torproject.torbrowser",
+            "tor-browser.desktop",
+            "company.thebrowser.browser",
+            "com.apple.Safari",
+        ] {
+            assert!(is_browser_app(app), "{app}");
+        }
+        let edge = enrich("msedge.exe", "YouTube - Microsoft Edge");
+        assert_eq!(edge.site, "YouTube");
+        assert_eq!(edge.category, "media");
     }
 
     #[test]

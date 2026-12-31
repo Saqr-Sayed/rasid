@@ -130,8 +130,10 @@ pub struct State {
     pub worker_tx: Option<UnboundedSender<WorkerMsg>>,
     pub update: Option<updater::UpdateInfo>,
     pub updating: bool,
+    pub update_checking: bool,
+    pub update_up_to_date: bool,
     pub update_error: Option<String>,
-    pub update_tx: Option<std::sync::mpsc::Sender<updater::UpdateInfo>>,
+    pub update_tx: Option<std::sync::mpsc::Sender<updater::UpdateRequest>>,
     pub logo_cache: Option<ImageCache>,
     pub logo_image: Option<Image>,
     // Settings form state.
@@ -193,6 +195,8 @@ impl Default for State {
             worker_tx: None,
             update: None,
             updating: false,
+            update_checking: false,
+            update_up_to_date: false,
             update_error: None,
             update_tx: None,
             logo_cache: None,
@@ -252,8 +256,25 @@ impl State {
         };
         self.update_error = None;
         self.updating = true;
-        if tx.send(info).is_err() {
+        if tx.send(updater::UpdateRequest::Install(info)).is_err() {
             self.updating = false;
+            self.update_error = Some("updater unavailable".into());
+        }
+    }
+
+    pub fn check_update(&mut self) {
+        if self.update_checking || self.updating {
+            return;
+        }
+        let Some(tx) = self.update_tx.clone() else {
+            self.update_error = Some("updater unavailable".into());
+            return;
+        };
+        self.update_error = None;
+        self.update_up_to_date = false;
+        self.update_checking = true;
+        if tx.send(updater::UpdateRequest::Check).is_err() {
+            self.update_checking = false;
             self.update_error = Some("updater unavailable".into());
         }
     }
@@ -1520,26 +1541,25 @@ mod tests {
     }
 
     #[test]
-    fn timeline_ribbon_has_axis_and_accessible_label() {
+    fn timeline_ribbon_shows_category_share_without_clock_axis() {
         let mut state = State::default();
         scene_timeline(&mut state);
         let mut rt = Runtime::new(state, ui::view, (1400.0, 900.0), Env { system_dark: false, scale: 1.0 });
         rt.frame(0.0);
-        assert!(rt.find("timeline-axis").is_some());
+        assert!(rt.find("timeline-axis").is_none());
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref().is_some_and(|k| k.starts_with("tl-axis-"))),
+            "a category-share bar must not draw a 24-hour clock axis"
+        );
         let ribbon = rt
             .elements()
             .into_iter()
             .find(|e| e.key.as_deref() == Some("tl-ribbon"))
             .expect("ribbon");
-        assert!(ribbon.label.is_some(), "ribbon needs a label");
-        let labels: Vec<String> = rt
-            .elements()
-            .into_iter()
-            .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("tl-axis-")))
-            .filter_map(|e| e.text)
-            .collect();
-        assert!(labels.iter().any(|l| l == "00:00"), "axis labels: {labels:?}");
-        assert!(labels.iter().any(|l| l == "24:00"), "axis labels: {labels:?}");
+        assert_eq!(ribbon.role, "img");
+        assert_eq!(ribbon.label.as_deref(), Some("توزيع الفئات"));
     }
 
     #[test]
@@ -2050,6 +2070,143 @@ mod tests {
         }
     }
 
+    fn element_by_key(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("missing element {key}"))
+    }
+
+    #[test]
+    fn timeline_log_rows_are_keyboard_buttons() {
+        let mut state = State::default();
+        scene_timeline(&mut state);
+        let mut rt = Runtime::new(
+            state,
+            ui::view,
+            (1400.0, 900.0),
+            Env { system_dark: false, scale: 1.0 },
+        );
+        rt.frame(0.0);
+        let row = element_by_key(&rt, "log-8");
+        assert_eq!(row.role, "button");
+        assert!(row.focusable, "timeline row must be focusable");
+        let label = row.label.expect("timeline row needs an accessible label");
+        assert!(label.contains("Obsidian"), "label should name the app: {label}");
+        assert!(
+            label.contains("Weekly review notes"),
+            "label should include the window title: {label}"
+        );
+        rt.focus_by_role("button", &label);
+        press_key(&mut rt, rune::Key::Enter, rune::Mods::NONE);
+        assert_eq!(rt.state.expanded_id, Some(8));
+    }
+
+    #[test]
+    fn overview_preview_rows_are_keyboard_buttons() {
+        let mut state = State::default();
+        scene_overview(&mut state);
+        let mut rt = Runtime::new(
+            state,
+            ui::view,
+            (1400.0, 900.0),
+            Env { system_dark: false, scale: 1.0 },
+        );
+        rt.frame(0.0);
+        let row = element_by_key(&rt, "ov-log-8");
+        assert_eq!(row.role, "button");
+        assert!(row.focusable, "overview preview row must be focusable");
+        let label = row.label.expect("overview preview row needs an accessible label");
+        assert!(label.contains("Obsidian"), "label should name the app: {label}");
+        rt.focus_by_role("button", &label);
+        press_key(&mut rt, rune::Key::Enter, rune::Mods::NONE);
+        assert_eq!(rt.state.view, View::Timeline);
+        assert_eq!(rt.state.expanded_id, Some(8));
+    }
+
+    #[test]
+    fn analysis_controls_are_keyboard_operable() {
+        let mut state = State::default();
+        scene_analysis_content(&mut state);
+        let mut rt = Runtime::new(
+            state,
+            ui::view,
+            (1400.0, 900.0),
+            Env { system_dark: false, scale: 1.0 },
+        );
+        rt.frame(0.0);
+        let toggle = element_by_key(&rt, "series-toggle-reading-Rust Book");
+        assert_eq!(toggle.role, "button");
+        assert!(toggle.focusable);
+        let toggle_label = toggle.label.expect("series toggle label");
+        rt.focus_by_role_in(
+            "series-item-reading-Rust Book",
+            "button",
+            &toggle_label,
+        );
+        press_key(&mut rt, rune::Key::Enter, rune::Mods::NONE);
+        assert!(rt.state.collapsed_series.contains("reading:Rust Book"));
+
+        let mut state = State::default();
+        scene_analysis_content(&mut state);
+        let mut rt = Runtime::new(
+            state,
+            ui::view,
+            (1400.0, 900.0),
+            Env { system_dark: false, scale: 1.0 },
+        );
+        rt.frame(0.0);
+        let series = element_by_key(&rt, "series-name-reading-Rust Book");
+        assert_eq!(series.role, "button");
+        assert!(series.focusable);
+        let name = series.label.expect("series name label");
+        assert_eq!(name, "Rust Book");
+        rt.focus_by_role("button", &name);
+        press_key(&mut rt, rune::Key::Enter, rune::Mods::NONE);
+        assert_eq!(rt.state.view, View::Timeline);
+        assert_eq!(rt.state.searched.text, "Rust Book");
+
+        let mut state = State::default();
+        scene_analysis_content(&mut state);
+        let mut rt = Runtime::new(
+            state,
+            ui::view,
+            (1400.0, 900.0),
+            Env { system_dark: false, scale: 1.0 },
+        );
+        rt.frame(0.0);
+        let episode = element_by_key(&rt, "episode-reading-Rust Book-Chapter 12");
+        assert_eq!(episode.role, "button");
+        assert!(episode.focusable);
+        let episode_label = episode.label.expect("episode label");
+        assert!(episode_label.contains("Chapter 12"), "{episode_label}");
+        rt.focus_by_role("button", &episode_label);
+        press_key(&mut rt, rune::Key::Enter, rune::Mods::NONE);
+        assert_eq!(rt.state.view, View::Timeline);
+        assert_eq!(rt.state.searched.text, "Chapter 12");
+
+        let mut state = State::default();
+        scene_analysis_content(&mut state);
+        state.snapshot.content =
+            vec![("reading".into(), String::new(), "Design Notes".into(), 1800)];
+        let mut rt = Runtime::new(
+            state,
+            ui::view,
+            (1400.0, 900.0),
+            Env { system_dark: false, scale: 1.0 },
+        );
+        rt.frame(0.0);
+        let item = element_by_key(&rt, "item-content-reading-Design Notes");
+        assert_eq!(item.role, "button");
+        assert!(item.focusable);
+        let item_label = item.label.expect("content item label");
+        assert!(item_label.contains("Design Notes"), "{item_label}");
+        rt.focus_by_role("button", &item_label);
+        press_key(&mut rt, rune::Key::Enter, rune::Mods::NONE);
+        assert_eq!(rt.state.view, View::Timeline);
+        assert_eq!(rt.state.searched.text, "Design Notes");
+    }
+
     #[test]
     fn update_button_hidden_without_update_and_above_settings_when_available() {
         let mut state = State::default();
@@ -2100,7 +2257,10 @@ mod tests {
         click(&mut rt, "nav-update");
         assert!(rt.state.updating);
         assert!(rt.state.update_error.is_none());
-        assert_eq!(rx.try_recv().unwrap(), info);
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            crate::updater::UpdateRequest::Install(info)
+        );
 
         click(&mut rt, "nav-update");
         assert!(matches!(
@@ -2108,6 +2268,47 @@ mod tests {
             Err(std::sync::mpsc::TryRecvError::Empty)
         ));
         assert!(rt.state.updating);
+    }
+
+    #[test]
+    fn check_update_sends_once_and_resets_feedback() {
+        let mut state = State::default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        state.update_tx = Some(tx);
+        state.update_error = Some("old".into());
+        state.update_up_to_date = true;
+        state.check_update();
+        assert!(state.update_checking);
+        assert!(state.update_error.is_none());
+        assert!(!state.update_up_to_date);
+        assert_eq!(rx.try_recv().unwrap(), crate::updater::UpdateRequest::Check);
+        state.check_update();
+        assert!(state.update_checking);
+        assert!(matches!(
+            rx.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        ));
+    }
+
+    #[test]
+    fn settings_update_check_button_sends_manual_check() {
+        let mut state = State::default();
+        scene_settings(&mut state);
+        let (tx, rx) = std::sync::mpsc::channel();
+        state.update_tx = Some(tx);
+        let mut rt = Runtime::new(
+            state,
+            ui::view,
+            (1400.0, 900.0),
+            Env { system_dark: false, scale: 1.0 },
+        );
+        rt.frame(0.0);
+        rt.update(|_, tx| tx.scroll_key_to("settings-update-check", 0.0));
+        rt.frame(1.0 / 60.0);
+        click(&mut rt, "settings-update-check");
+        assert!(rt.state.update_checking);
+        assert_eq!(rx.try_recv().unwrap(), crate::updater::UpdateRequest::Check);
+        assert!(rt.duplicate_keys().is_empty());
     }
 
     #[test]

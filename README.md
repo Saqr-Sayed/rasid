@@ -84,7 +84,7 @@ Copy the database file to back it up, or stop the service and remove it to start
 
 ## Privacy
 
-Rasid makes no outbound network requests and includes no analytics or telemetry. Your database and the Linux D-Bus connection stay local to your computer.
+Rasid makes no background outbound network requests and includes no analytics or telemetry. It contacts GitHub's release API only when you press **Check now** in Settings → General to look for an update, and sends no local data. Your database and the Linux D-Bus connection stay local to your computer.
 
 ## Contributing
 

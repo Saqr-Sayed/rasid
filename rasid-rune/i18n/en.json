@@ -47,7 +47,7 @@
   "timeline.duration": "Duration",
   "timeline.app": "App",
   "timeline.eventCount": "{n} events",
-  "timeline.ribbonLabel": "Today's categories",
+  "timeline.ribbonLabel": "Category share",
   "timeline.searchPlaceholder": "Search activity log...",
   "timeline.empty.results": "No results for «{q}»",
   "timeline.empty.events": "🌙 No events in this period",
@@ -390,5 +390,10 @@
   "insights.perDayValue": "{n} per day",
   "update.available": "Update to {version}",
   "update.updating": "Updating…",
-  "update.failed": "Update failed: {detail}"
+  "update.failed": "Update failed: {detail}",
+  "settings.update.label": "Updates",
+  "settings.update.hint": "No automatic checks. Contact GitHub only when you ask.",
+  "settings.update.check": "Check now",
+  "settings.update.checking": "Checking…",
+  "settings.update.upToDate": "Rasid is up to date"
 }

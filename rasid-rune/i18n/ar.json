@@ -47,7 +47,7 @@
   "timeline.duration": "المدة",
   "timeline.app": "التطبيق",
   "timeline.eventCount": "{n} حدثاً",
-  "timeline.ribbonLabel": "فئات اليوم",
+  "timeline.ribbonLabel": "توزيع الفئات",
   "timeline.searchPlaceholder": "ابحث في سجل النشاط...",
   "timeline.empty.results": "لا نتائج لـ «{q}»",
   "timeline.empty.events": "🌙 لا توجد أحداث في هذه الفترة",
@@ -390,5 +390,10 @@
   "insights.perDayValue": "{n} يومياً",
   "update.available": "تحديث إلى {version}",
   "update.updating": "جارٍ التحديث…",
-  "update.failed": "تعذر التحديث: {detail}"
+  "update.failed": "تعذر التحديث: {detail}",
+  "settings.update.label": "التحديثات",
+  "settings.update.hint": "لا تحقق تلقائي. يتصل بـ GitHub فقط عندما تطلب ذلك.",
+  "settings.update.check": "تحقق الآن",
+  "settings.update.checking": "جارٍ التحقق…",
+  "settings.update.upToDate": "راصد محدّث"
 }

@@ -99,9 +99,11 @@ script are embedded in `rasid-rune`, so no separate extension archive is needed.
 
 Before tagging a release, bump `[package] version` in `rasid-rune/Cargo.toml` so
 its normalized version matches the tag (for example `v3` matches `3.0.0`). The
-workflow rejects mismatched tags. Installed apps check the latest GitHub release
-and offer a self-update from the sidebar using the matching platform asset;
-existing installs that predate the in-app updater need one manual update first.
+workflow rejects mismatched tags. When the user presses **Check now** in
+Settings → General, installed apps query the latest GitHub release and offer a
+self-update from the sidebar using the matching platform asset; there are no
+automatic background checks. Existing installs that predate the in-app updater
+need one manual update first.
 
 Publish a release by pushing a version tag, for example:
 

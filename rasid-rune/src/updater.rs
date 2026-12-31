@@ -14,7 +14,6 @@ mod macos;
 mod windows;
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const RELEASE_API_URL: &str = "https://api.github.com/repos/Saqr-Sayed/rasid/releases/latest";
-pub const UPDATE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
 
 const RELEASE_DOWNLOAD_PREFIX: &str = "https://github.com/Saqr-Sayed/rasid/releases/download/";
 
@@ -33,6 +32,12 @@ pub struct UpdateInfo {
     pub asset_name: String,
     pub download_url: String,
     pub kind: PackageKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateRequest {
+    Check,
+    Install(UpdateInfo),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -397,18 +402,7 @@ pub(super) fn ensure_parent_writable(target: &Path) -> Result<(), String> {
     }
 }
 
-fn publish_update(handle: &rune::AppHandle<crate::State>, update: Option<UpdateInfo>) {
-    handle.update_if(move |s, tx| {
-        if s.updating || s.update == update {
-            return false;
-        }
-        s.update = update;
-        tx.instant();
-        true
-    });
-}
-
-pub fn spawn(handle: rune::AppHandle<crate::State>, rx: std::sync::mpsc::Receiver<UpdateInfo>) {
+pub fn spawn(handle: rune::AppHandle<crate::State>, rx: std::sync::mpsc::Receiver<UpdateRequest>) {
     let result = std::thread::Builder::new()
         .name("rasid-updater".into())
         .spawn(move || updater_loop(handle, rx));
@@ -417,25 +411,42 @@ pub fn spawn(handle: rune::AppHandle<crate::State>, rx: std::sync::mpsc::Receive
     }
 }
 
-fn updater_loop(handle: rune::AppHandle<crate::State>, rx: std::sync::mpsc::Receiver<UpdateInfo>) {
-    let mut check = true;
-    loop {
-        if check {
-            match check_for_update() {
-                Ok(update) => publish_update(&handle, update),
-                Err(err) => eprintln!("rasid: update check failed: {err}"),
+/// No network until the user asks: the thread waits for `Check` or `Install`.
+fn updater_loop(
+    handle: rune::AppHandle<crate::State>,
+    rx: std::sync::mpsc::Receiver<UpdateRequest>,
+) {
+    while let Ok(request) = rx.recv() {
+        match request {
+            UpdateRequest::Check => {
+                let result = check_for_update();
+                handle.update_if(move |s, tx| {
+                    s.update_checking = false;
+                    match result {
+                        Ok(update) => {
+                            s.update_up_to_date = update.is_none();
+                            s.update_error = None;
+                            if !s.updating {
+                                s.update = update;
+                            }
+                        }
+                        Err(err) => {
+                            s.update_up_to_date = false;
+                            s.update_error = Some(err);
+                        }
+                    }
+                    tx.instant();
+                    true
+                });
             }
-            check = false;
-        }
-        match rx.recv_timeout(UPDATE_INTERVAL) {
-            Ok(info) => match install_update(&info) {
+            UpdateRequest::Install(info) => match install_update(&info) {
                 Ok(InstallOutcome::Relaunch) => {
                     handle.relaunch();
-                    break;
+                    return;
                 }
                 Ok(InstallOutcome::Quit) => {
                     handle.quit();
-                    break;
+                    return;
                 }
                 Err(err) => {
                     handle.update_if(move |s, tx| {
@@ -446,8 +457,6 @@ fn updater_loop(handle: rune::AppHandle<crate::State>, rx: std::sync::mpsc::Rece
                     });
                 }
             },
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => check = true,
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
 }

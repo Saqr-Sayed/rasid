@@ -328,6 +328,14 @@ fn content_tree(s: &State, p: Palette, lang: Lang) -> El {
                         .px(10.0)
                         .radius(10.0)
                         .hover_fill(p.surface_soft)
+                        .role("button")
+                        .label(format!(
+                            "{} · {}",
+                            item.name,
+                            format_duration_lang(lang, Some(item.secs.max(0)))
+                        ))
+                        .focusable(true)
+                        .press_on_return()
                         .cursor(Cursor::Pointer)
                         .on_press(move |s: &mut State| search_for(s, &name))
                         .child(
@@ -375,6 +383,7 @@ fn series_row(
         .role("button")
         .label(t(lang, if collapsed { "analysis.expand" } else { "analysis.collapse" }))
         .focusable(true)
+        .press_on_return()
         .cursor(Cursor::Pointer)
         .padding(4.0)
         .on_press(move |s: &mut State| {
@@ -431,6 +440,7 @@ fn series_row(
                     .role("button")
                     .label(item.name.clone())
                     .focusable(true)
+                    .press_on_return()
                     .cursor(Cursor::Pointer)
                     .on_press(move |s: &mut State| search_for(s, &name_for_search))
                     .child(
@@ -489,6 +499,14 @@ fn series_row(
                     .px(10.0)
                     .radius(8.0)
                     .hover_fill(p.surface_soft)
+                    .role("button")
+                    .label(format!(
+                        "{} · {}",
+                        ep_name,
+                        format_duration_lang(lang, Some((*ep_secs).max(0)))
+                    ))
+                    .focusable(true)
+                    .press_on_return()
                     .cursor(Cursor::Pointer)
                     .on_press(move |s: &mut State| search_for(s, &search_value))
                     .child(

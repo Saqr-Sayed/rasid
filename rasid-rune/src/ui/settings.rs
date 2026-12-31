@@ -2386,6 +2386,38 @@ pub fn page(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
                 p,
             ));
         }
+        let update_hint = if s.update_up_to_date {
+            t(lang, "settings.update.upToDate")
+        } else {
+            t(lang, "settings.update.hint")
+        };
+        let update_button = common::text_button(
+            "settings-update-check",
+            &t(
+                lang,
+                if s.update_checking {
+                    "settings.update.checking"
+                } else {
+                    "settings.update.check"
+                },
+            ),
+            p,
+            false,
+        )
+        .on_press(|s: &mut State| s.check_update());
+        let update_button = if s.update_checking || s.updating {
+            update_button.disabled(true).focusable(false)
+        } else {
+            update_button
+        };
+        behavior_rows.push(divider(p));
+        behavior_rows.push(setting_row(
+            "settings-update-row",
+            t(lang, "settings.update.label"),
+            Some(update_hint),
+            update_button,
+            p,
+        ));
         behavior_rows.push(divider(p));
         behavior_rows.push(setting_row(
             "settings-limit-reset-row",

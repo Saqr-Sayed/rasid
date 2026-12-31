@@ -737,12 +737,38 @@ fn preview_row(
     s: &State,
 ) -> El {
     let id = r.id;
+    let time = common::clock(r.start_time);
+    let accessible_label = if r.is_system() {
+        let mut parts = vec![time.clone(), event_label(lang, &r.detail)];
+        if !r.window_title.is_empty() {
+            parts.push(r.window_title.clone());
+        }
+        if let Some(dur) = r.duration {
+            parts.push(format_duration_lang(lang, Some(dur.max(0))));
+        }
+        parts.join(" · ")
+    } else {
+        let secs = event_duration(r.start_time, r.duration, now).max(0);
+        let mut parts = vec![
+            time.clone(),
+            r.app_label(),
+            format_duration_lang(lang, Some(secs)),
+        ];
+        if !r.window_title.is_empty() {
+            parts.push(r.window_title.clone());
+        }
+        parts.join(" · ")
+    };
     let mut entry = col()
         .w_full()
         .gap(3.0)
         .padding(10.0)
         .radius(10.0)
         .hover_fill(p.surface_soft)
+        .role("button")
+        .label(accessible_label)
+        .focusable(true)
+        .press_on_return()
         .cursor(Cursor::Pointer)
         .on_press(move |s: &mut State| {
             s.expanded_id = Some(id);
@@ -753,7 +779,7 @@ fn preview_row(
         .center_y()
         .gap(8.0)
         .child(
-            text(common::clock(r.start_time))
+            text(time)
                 .font(common::style(12.5, 600.0))
                 .color(p.ink_muted)
                 .shrink(),

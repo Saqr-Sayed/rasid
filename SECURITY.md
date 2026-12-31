@@ -1,8 +1,8 @@
 # Security
 
-Rasid stores your activity locally and never sends data anywhere; most
-"security issues" here are actually privacy expectations, and we take both
-seriously.
+Rasid stores your activity locally and never sends your activity data
+anywhere; most "security issues" here are actually privacy expectations, and
+we take both seriously.
 
 ## Reporting a vulnerability
 
@@ -16,8 +16,10 @@ way, we respond promptly and will credit you in the release notes.
 - The SQLite database is stored unencrypted on disk (`~/.local/share/rasid/activity.db`).
   On a shared or untrusted machine, encrypt your disk or move the DB location
   to an encrypted volume.
-- The D-Bus and local SQLite channels are local only; nothing in Rasid makes
-  outbound network calls.
+- The D-Bus and local SQLite channels are local only. Rasid makes no background
+  outbound network calls; only pressing **Check now** in Settings → General
+  contacts GitHub's release API to look for an update, and it sends no local
+  data.
 
 ## Scope
 

@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
-use rune::{Color, Cursor, Direction, El, GrowthSpec, ScrollSpec, col, el, row, text};
+use rune::{Color, Cursor, El, GrowthSpec, ScrollSpec, col, el, row, text};
 
 use super::common;
 use crate::data::TimelineRow;
@@ -34,6 +34,32 @@ fn row_el(
     category_colors: &dyn Fn(&str) -> Color,
 ) -> El {
     let id = r.id;
+    let time = common::clock(r.start_time);
+    let accessible_label = if r.is_system() {
+        let mut parts = vec![time.clone(), event_label(lang, &r.detail)];
+        if !r.window_title.is_empty() {
+            parts.push(r.window_title.clone());
+        }
+        if let Some(dur) = r.duration {
+            parts.push(format_duration_lang(lang, Some(dur.max(0))));
+        }
+        parts.join(" · ")
+    } else {
+        let mut parts = vec![
+            time.clone(),
+            r.app_label(),
+            category_label(lang, &r.category),
+        ];
+        if !r.site.is_empty() {
+            parts.push(r.site.clone());
+        }
+        if !r.window_title.is_empty() {
+            parts.push(r.window_title.clone());
+        }
+        let secs = event_duration(r.start_time, r.duration, now).max(0);
+        parts.push(format_duration_lang(lang, Some(secs)));
+        parts.join(" · ")
+    };
     let mut entry = col()
         .w_full()
         .py(9.0)
@@ -42,6 +68,10 @@ fn row_el(
         .radius(10.0)
         .fill(if expanded { p.surface_soft } else { p.surface_soft.alpha(0.28) })
         .hover_fill(p.surface_soft)
+        .role("button")
+        .label(accessible_label)
+        .focusable(true)
+        .press_on_return()
         .cursor(Cursor::Pointer)
         .on_press(move |s: &mut State| {
             if s.expanded_id == Some(id) {
@@ -51,7 +81,6 @@ fn row_el(
             }
         });
 
-    let time = common::clock(r.start_time);
     let mut line = row()
         .w_full()
         .center_y()
@@ -248,20 +277,7 @@ pub fn page(s: &State, p: Palette, lang: Lang, dark: bool) -> El {
                     .fill(color),
             );
         }
-        let mut axis = row()
-            .key("timeline-axis")
-            .w_full()
-            .dir(Direction::Ltr)
-            .justify_between();
-        for label in ["00:00", "06:00", "12:00", "18:00", "24:00"] {
-            axis = axis.child(
-                text(label.to_string())
-                    .key(format!("tl-axis-{label}"))
-                    .font(common::style(10.0, 600.0))
-                    .color(p.ink_muted),
-            );
-        }
-        card = card.child(col().w_full().gap(4.0).child(ribbon).child(axis));
+        card = card.child(ribbon);
     }
 
     let mut search_row = row().w_full().gap(8.0).center_y().child(

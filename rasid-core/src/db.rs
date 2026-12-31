@@ -3586,7 +3586,7 @@ mod tests {
         assert!(!db.get_category_rules().iter().any(|r| r.0 == r1 || r.0 == r2));
         assert_eq!(db.search("app:editor").len(), 1);
         assert_eq!(db.search("rust").len(), 1);
-        assert_eq!(db.search("cat:تصفح").len(), 1);
+        assert_eq!(db.search("cat:أخرى").len(), 1, "removing rules reclassifies editor by classifier fallback, not the old 'tor' substring match");
         let _ = std::fs::remove_file(&path);
     }
 }
